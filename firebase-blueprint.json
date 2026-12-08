@@ -1,0 +1,386 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and spending budget preferences",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name"
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address"
+        },
+        "defaultCurrency": {
+          "type": "string",
+          "description": "ISO currency code such as USD, EUR, INR"
+        },
+        "monthlyBudgetCents": {
+          "type": "integer",
+          "description": "Monthly personal spending target in integer cents"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "defaultCurrency",
+        "monthlyBudgetCents",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PersonalExpense": {
+      "title": "PersonalExpense",
+      "description": "Personal expense entry belonging to a single user",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short expense title"
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Store or merchant name"
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Expense total in integer cents"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "FOOD",
+            "TRANSPORT",
+            "LODGING",
+            "GROCERIES",
+            "SHOPPING",
+            "UTILITIES",
+            "ENTERTAINMENT",
+            "OTHER"
+          ]
+        },
+        "occurredAtMillis": {
+          "type": "integer",
+          "description": "Expense date in epoch milliseconds"
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional user notes"
+        },
+        "receiptSummary": {
+          "type": "string",
+          "description": "Optional offline OCR extracted text summary"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "merchant",
+        "amountCents",
+        "category",
+        "occurredAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExpenseGroup": {
+      "title": "ExpenseGroup",
+      "description": "Shared expense group or trip with member list and invite code",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Group or trip display name"
+        },
+        "currency": {
+          "type": "string",
+          "description": "ISO currency code"
+        },
+        "tripMode": {
+          "type": "boolean",
+          "description": "Whether optional open-source trip map features are highlighted"
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Join code for multi-user collaboration"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Firebase Auth UIDs of synced group participants"
+        },
+        "members": {
+          "type": "array",
+          "description": "Group member descriptors with id, name, and optional linkedUid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "name",
+        "currency",
+        "tripMode",
+        "inviteCode",
+        "createdBy",
+        "memberUids",
+        "members",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupExpense": {
+      "title": "GroupExpense",
+      "description": "Shared expense within a group, split across all or selected members",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "description": "Parent group document ID"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized Firebase Auth UIDs authorized to access this expense"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Author Firebase Auth UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Expense description"
+        },
+        "merchant": {
+          "type": "string",
+          "description": "Merchant name"
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Total amount in integer cents"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "FOOD",
+            "TRANSPORT",
+            "LODGING",
+            "GROCERIES",
+            "SHOPPING",
+            "UTILITIES",
+            "ENTERTAINMENT",
+            "OTHER"
+          ]
+        },
+        "paidByMemberId": {
+          "type": "string",
+          "description": "ID of the group member who paid"
+        },
+        "splitScope": {
+          "type": "string",
+          "enum": ["ALL", "SELECTED"]
+        },
+        "splitType": {
+          "type": "string",
+          "enum": ["EQUAL", "EXACT", "PERCENT"]
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "Member IDs included in the split"
+        },
+        "splits": {
+          "type": "object",
+          "description": "Map of participant memberId to owed share in integer cents"
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Optional OpenStreetMap pin latitude"
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Optional OpenStreetMap pin longitude"
+        },
+        "locationLabel": {
+          "type": "string",
+          "description": "Optional human-readable location label"
+        },
+        "receiptSummary": {
+          "type": "string",
+          "description": "Optional offline OCR extracted text summary"
+        },
+        "occurredAtMillis": {
+          "type": "integer",
+          "description": "Expense date in epoch milliseconds"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "groupId",
+        "memberUids",
+        "createdBy",
+        "title",
+        "merchant",
+        "amountCents",
+        "category",
+        "paidByMemberId",
+        "splitScope",
+        "splitType",
+        "participantIds",
+        "splits",
+        "occurredAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SettlementRecord": {
+      "title": "SettlementRecord",
+      "description": "Recorded reimbursement between two group members",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "description": "Parent group document ID"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized Firebase Auth UIDs authorized to read this settlement"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID"
+        },
+        "fromMemberId": {
+          "type": "string",
+          "description": "Member ID who paid the settlement"
+        },
+        "toMemberId": {
+          "type": "string",
+          "description": "Member ID who received the settlement"
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Settled amount in integer cents"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional settlement note"
+        },
+        "settledAtMillis": {
+          "type": "integer",
+          "description": "Settlement timestamp in epoch milliseconds"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "groupId",
+        "memberUids",
+        "createdBy",
+        "fromMemberId",
+        "toMemberId",
+        "amountCents",
+        "settledAtMillis",
+        "createdAt"
+      ]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Invite lookup document mapping an invite code to a group ID",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string"
+        },
+        "groupName": {
+          "type": "string"
+        },
+        "createdBy": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "groupName", "createdBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and budget preferences"
+    },
+    "/users/{userId}/personal_expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/PersonalExpense" },
+      "description": "Personal expense records owned by the user"
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ExpenseGroup" },
+      "description": "Shared expense groups and trips"
+    },
+    "/groups/{groupId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/GroupExpense" },
+      "description": "Group expenses with denormalized memberUids"
+    },
+    "/groups/{groupId}/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/SettlementRecord" },
+      "description": "Recorded group debt settlements"
+    },
+    "/group_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Direct invite code lookup documents"
+    }
+  }
+}

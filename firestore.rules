@@ -1,0 +1,344 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'FOOD',
+        'TRANSPORT',
+        'LODGING',
+        'GROCERIES',
+        'SHOPPING',
+        'UTILITIES',
+        'ENTERTAINMENT',
+        'OTHER'
+      ];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 60 &&
+             data.email is string &&
+             data.email.size() <= 120 &&
+             data.defaultCurrency is string &&
+             data.defaultCurrency.size() >= 3 &&
+             data.defaultCurrency.size() <= 5 &&
+             data.monthlyBudgetCents is int &&
+             data.monthlyBudgetCents >= 0 &&
+             data.monthlyBudgetCents <= 1000000000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPersonalExpense(data) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 80 &&
+             data.merchant is string &&
+             data.merchant.size() <= 80 &&
+             data.amountCents is int &&
+             data.amountCents > 0 &&
+             data.amountCents <= 1000000000 &&
+             isValidCategory(data.category) &&
+             data.occurredAtMillis is int &&
+             data.occurredAtMillis > 0 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             (!('receiptSummary' in data) || (data.receiptSummary is string && data.receiptSummary.size() <= 500)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidExpenseGroup(data) {
+      return data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.currency is string &&
+             data.currency.size() >= 3 &&
+             data.currency.size() <= 5 &&
+             data.tripMode is bool &&
+             data.inviteCode is string &&
+             data.inviteCode.size() >= 6 &&
+             data.inviteCode.size() <= 12 &&
+             data.inviteCode.matches('^[A-Z0-9]+$') &&
+             data.createdBy is string &&
+             data.createdBy.size() >= 1 &&
+             data.createdBy.size() <= 128 &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.members is list &&
+             data.members.size() >= 1 &&
+             data.members.size() <= 20 &&
+             data.members[0] is map &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidGroupExpense(data, groupId) {
+      return data.groupId is string &&
+             data.groupId == groupId &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.createdBy is string &&
+             data.createdBy.size() >= 1 &&
+             data.createdBy.size() <= 128 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 80 &&
+             data.merchant is string &&
+             data.merchant.size() <= 80 &&
+             data.amountCents is int &&
+             data.amountCents > 0 &&
+             data.amountCents <= 1000000000 &&
+             isValidCategory(data.category) &&
+             data.paidByMemberId is string &&
+             data.paidByMemberId.size() >= 1 &&
+             data.paidByMemberId.size() <= 64 &&
+             data.splitScope in ['ALL', 'SELECTED'] &&
+             data.splitType in ['EQUAL', 'EXACT', 'PERCENT'] &&
+             data.participantIds is list &&
+             data.participantIds.size() >= 1 &&
+             data.participantIds.size() <= 20 &&
+             data.participantIds[0] is string &&
+             data.splits is map &&
+             data.splits.size() >= 1 &&
+             data.splits.size() <= 20 &&
+             data.occurredAtMillis is int &&
+             data.occurredAtMillis > 0 &&
+             (!('latitude' in data) || (data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0)) &&
+             (!('longitude' in data) || (data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0)) &&
+             (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 100)) &&
+             (!('receiptSummary' in data) || (data.receiptSummary is string && data.receiptSummary.size() <= 500)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidSettlementRecord(data, groupId) {
+      return data.groupId is string &&
+             data.groupId == groupId &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.createdBy is string &&
+             data.createdBy.size() >= 1 &&
+             data.createdBy.size() <= 128 &&
+             data.fromMemberId is string &&
+             data.fromMemberId.size() >= 1 &&
+             data.fromMemberId.size() <= 64 &&
+             data.toMemberId is string &&
+             data.toMemberId.size() >= 1 &&
+             data.toMemberId.size() <= 64 &&
+             data.fromMemberId != data.toMemberId &&
+             data.amountCents is int &&
+             data.amountCents > 0 &&
+             data.amountCents <= 1000000000 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+             data.settledAtMillis is int &&
+             data.settledAtMillis > 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    function isValidGroupInvite(data) {
+      return data.groupId is string &&
+             isValidId(data.groupId) &&
+             data.groupName is string &&
+             data.groupName.size() >= 1 &&
+             data.groupName.size() <= 60 &&
+             data.createdBy is string &&
+             data.createdBy.size() >= 1 &&
+             data.createdBy.size() <= 128 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    // 1. User Profiles (Strict owner-only PII isolation)
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'defaultCurrency', 'monthlyBudgetCents', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'defaultCurrency', 'monthlyBudgetCents', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'defaultCurrency', 'monthlyBudgetCents', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // 2. Personal Expenses (User-scoped subcollection; no existing() in allow list)
+      match /personal_expenses/{expenseId} {
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow get, delete: if isSignedIn() && isValidId(expenseId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(expenseId) &&
+                         request.auth.uid == userId &&
+                         isValidPersonalExpense(incoming()) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll(['userId', 'title', 'merchant', 'amountCents', 'category', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'merchant', 'amountCents', 'category', 'occurredAtMillis', 'notes', 'receiptSummary', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(expenseId) &&
+                         request.auth.uid == userId &&
+                         isValidPersonalExpense(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'merchant', 'amountCents', 'category', 'occurredAtMillis', 'notes', 'receiptSummary', 'updatedAt']);
+      }
+    }
+
+    // 3. Shared Groups & Trips
+    match /groups/{groupId} {
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow get: if isSignedIn() && isValidId(groupId) && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       isValidExpenseGroup(incoming()) &&
+                       incoming().createdBy == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['name', 'currency', 'tripMode', 'inviteCode', 'createdBy', 'memberUids', 'members', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'currency', 'tripMode', 'inviteCode', 'createdBy', 'memberUids', 'members', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(groupId) &&
+                       isValidExpenseGroup(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().inviteCode == existing().inviteCode &&
+                       (
+                         // Action: Existing member edits group or adds local buddies
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           existing().createdBy in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currency', 'tripMode', 'members', 'memberUids', 'updatedAt'])
+                         ) ||
+                         // Action: Authenticated user joins via invite code
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().name == existing().name &&
+                           incoming().currency == existing().currency &&
+                           incoming().tripMode == existing().tripMode &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(groupId) && existing().createdBy == request.auth.uid;
+
+      // 4. Group Expenses (Denormalized memberUids for fast rule-enforced queries)
+      match /expenses/{expenseId} {
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get, delete: if isSignedIn() && isValidId(groupId) && isValidId(expenseId) && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(expenseId) &&
+                         isValidGroupExpense(incoming(), groupId) &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         exists(/databases/$(database)/documents/groups/$(groupId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids &&
+                         incoming().keys().hasAll(['groupId', 'memberUids', 'createdBy', 'title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'splitScope', 'splitType', 'participantIds', 'splits', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'memberUids', 'createdBy', 'title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'splitScope', 'splitType', 'participantIds', 'splits', 'latitude', 'longitude', 'locationLabel', 'receiptSummary', 'occurredAtMillis', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(expenseId) &&
+                         isValidGroupExpense(incoming(), groupId) &&
+                         request.auth.uid in existing().memberUids &&
+                         incoming().groupId == existing().groupId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'splitScope', 'splitType', 'participantIds', 'splits', 'latitude', 'longitude', 'locationLabel', 'receiptSummary', 'occurredAtMillis', 'memberUids', 'updatedAt']);
+      }
+
+      // 5. Group Settlements (Denormalized memberUids)
+      match /settlements/{settlementId} {
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get, delete: if isSignedIn() && isValidId(groupId) && isValidId(settlementId) && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(settlementId) &&
+                         isValidSettlementRecord(incoming(), groupId) &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         exists(/databases/$(database)/documents/groups/$(groupId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids &&
+                         incoming().keys().hasAll(['groupId', 'memberUids', 'createdBy', 'fromMemberId', 'toMemberId', 'amountCents', 'settledAtMillis', 'createdAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'memberUids', 'createdBy', 'fromMemberId', 'toMemberId', 'amountCents', 'note', 'settledAtMillis', 'createdAt']);
+      }
+    }
+
+    // 6. Group Invite Code Lookups (Direct get only; list disabled to prevent enumeration)
+    match /group_invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       isValidGroupInvite(incoming()) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['groupId', 'groupName', 'createdBy', 'createdAt']) &&
+                       incoming().keys().hasOnly(['groupId', 'groupName', 'createdBy', 'createdAt']) &&
+                       exists(/databases/$(database)/documents/groups/$(incoming().groupId)) &&
+                       get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.createdBy == request.auth.uid;
+
+      allow delete: if isSignedIn() && isValidId(inviteCode) && existing().createdBy == request.auth.uid;
+    }
+  }
+}

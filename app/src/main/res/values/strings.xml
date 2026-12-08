@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">SplitTrail</string>
+    <string name="tagline">Personal spending, shared trips, effortless splits</string>
+    <string name="nav_personal">Personal</string>
+    <string name="nav_groups">Groups</string>
+    <string name="nav_profile">Account</string>
+    <string name="action_add_expense">Add Expense</string>
+    <string name="action_scan_receipt">Scan Receipt</string>
+    <string name="error_email_password_console_disabled">Email/Password sign-in is currently disabled on your Firebase project. Enable it in Firebase Console (Authentication → Sign-in method → Email/Password) or tap Sign in with Google.</string>
+</resources>

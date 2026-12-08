@@ -1,0 +1,6 @@
+{
+  "name": "SplitTrail",
+  "description": "Personal and group expense tracker with automatic debt settlement, offline receipt scanning, and optional trip maps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
