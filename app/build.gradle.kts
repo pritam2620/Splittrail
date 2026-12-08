@@ -145,10 +145,16 @@ dependencies {
 val copyDebugApkToRoot = tasks.register("copyDebugApkToRoot") {
   val sourceApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
   val destinationApk = rootProject.layout.projectDirectory.file("app-debug.apk")
-  inputs.file(sourceApk)
-  outputs.file(destinationApk)
+  mustRunAfter(
+    tasks.matching {
+      it.name == "packageDebug" || it.name == "createDebugApkListingFileRedirect"
+    }
+  )
   doLast {
-    sourceApk.get().asFile.copyTo(destinationApk.asFile, overwrite = true)
+    val apkFile = sourceApk.get().asFile
+    if (apkFile.exists()) {
+      apkFile.copyTo(destinationApk.asFile, overwrite = true)
+    }
   }
 }
 
