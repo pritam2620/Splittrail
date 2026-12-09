@@ -6,6 +6,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ExpenseRepository
+import com.example.domain.FundCreditHolder
+import com.example.domain.FundTopUpSuggestion
+import com.example.domain.GroupFundCalculator
+import com.example.domain.GroupFundSummary
 import com.example.domain.MemberBalance
 import com.example.domain.OfflineReceiptParser
 import com.example.domain.ParsedReceiptDraft
@@ -13,7 +17,9 @@ import com.example.domain.SettlementCalculator
 import com.example.domain.SuggestedTransfer
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseGroup
+import com.example.model.ExpensePaymentSource
 import com.example.model.GroupExpense
+import com.example.model.GroupFundContribution
 import com.example.model.GroupMember
 import com.example.model.PersonalExpense
 import com.example.model.SettlementRecord
@@ -47,8 +53,12 @@ data class GroupDetailUiModel(
     val group: ExpenseGroup,
     val expenses: List<GroupExpense>,
     val settlements: List<SettlementRecord>,
+    val fundContributions: List<GroupFundContribution>,
+    val fundSummary: GroupFundSummary,
     val balances: List<MemberBalance>,
-    val suggestedTransfers: List<SuggestedTransfer>
+    val suggestedTransfers: List<SuggestedTransfer>,
+    val fundTopUps: List<FundTopUpSuggestion>,
+    val fundHeldCredits: List<FundCreditHolder>
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -141,23 +151,32 @@ class MainViewModel(
                 combine(
                     repository.observeGroup(groupId, currentUserId),
                     repository.observeGroupExpenses(groupId, currentUserId),
-                    repository.observeGroupSettlements(groupId, currentUserId)
-                ) { group, expenses, settlements ->
+                    repository.observeGroupSettlements(groupId, currentUserId),
+                    repository.observeGroupFundContributions(groupId, currentUserId)
+                ) { group, expenses, settlements, contributions ->
                     if (group == null) {
                         null
                     } else {
-                        val balances = SettlementCalculator.calculateMemberBalances(
+                        val fundSummary = GroupFundCalculator.computeFundSummary(
+                            contributions = contributions,
+                            expenses = expenses
+                        )
+                        val plan = SettlementCalculator.buildSettlementPlan(
                             group = group,
                             expenses = expenses,
-                            settlements = settlements
+                            settlements = settlements,
+                            contributions = contributions
                         )
-                        val transfers = SettlementCalculator.simplifyDebts(balances)
                         GroupDetailUiModel(
                             group = group,
                             expenses = expenses,
                             settlements = settlements,
-                            balances = balances,
-                            suggestedTransfers = transfers
+                            fundContributions = contributions,
+                            fundSummary = fundSummary,
+                            balances = plan.balances,
+                            suggestedTransfers = plan.suggestedTransfers,
+                            fundTopUps = plan.fundTopUps,
+                            fundHeldCredits = plan.fundHeldCredits
                         )
                     }
                 }
@@ -352,6 +371,40 @@ class MainViewModel(
         }
     }
 
+    fun leaveGroup(group: ExpenseGroup) {
+        if (_selectedGroupId.value == group.id) {
+            _selectedGroupId.value = null
+        }
+        viewModelScope.launch {
+            repository.leaveGroup(group)
+                .onSuccess { deleted ->
+                    _snackbarMessage.value = if (deleted) {
+                        "Left and removed \"${group.name}\"."
+                    } else {
+                        "You left \"${group.name}\"."
+                    }
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Failed to leave group."
+                }
+        }
+    }
+
+    fun deleteGroup(group: ExpenseGroup) {
+        if (_selectedGroupId.value == group.id) {
+            _selectedGroupId.value = null
+        }
+        viewModelScope.launch {
+            repository.deleteGroup(group)
+                .onSuccess {
+                    _snackbarMessage.value = "Removed group \"${group.name}\"."
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Failed to remove group."
+                }
+        }
+    }
+
     fun addGroupExpense(
         group: ExpenseGroup,
         title: String,
@@ -359,6 +412,8 @@ class MainViewModel(
         amountCents: Long,
         category: ExpenseCategory,
         paidByMemberId: String,
+        paymentSource: ExpensePaymentSource = ExpensePaymentSource.MEMBER,
+        fundPaidCents: Long? = null,
         splitScope: SplitScope,
         splitType: SplitType,
         participantIds: List<String>,
@@ -378,6 +433,8 @@ class MainViewModel(
                 amountCents = amountCents,
                 category = category,
                 paidByMemberId = paidByMemberId,
+                paymentSource = paymentSource,
+                fundPaidCents = fundPaidCents,
                 splitScope = splitScope,
                 splitType = splitType,
                 participantIds = participantIds,
@@ -405,6 +462,8 @@ class MainViewModel(
         amountCents: Long,
         category: ExpenseCategory,
         paidByMemberId: String,
+        paymentSource: ExpensePaymentSource = ExpensePaymentSource.MEMBER,
+        fundPaidCents: Long? = null,
         splitScope: SplitScope,
         splitType: SplitType,
         participantIds: List<String>,
@@ -425,6 +484,8 @@ class MainViewModel(
                 amountCents = amountCents,
                 category = category,
                 paidByMemberId = paidByMemberId,
+                paymentSource = paymentSource,
+                fundPaidCents = fundPaidCents,
                 splitScope = splitScope,
                 splitType = splitType,
                 participantIds = participantIds,
@@ -454,6 +515,66 @@ class MainViewModel(
         }
     }
 
+    fun addFundContribution(
+        group: ExpenseGroup,
+        memberId: String,
+        amountCents: Long,
+        contributedAtMillis: Long,
+        note: String?,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.addGroupFundContribution(
+                group = group,
+                memberId = memberId,
+                amountCents = amountCents,
+                contributedAtMillis = contributedAtMillis,
+                note = note
+            ).onSuccess {
+                _snackbarMessage.value = "Fund deposit recorded."
+                onSuccess()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to save fund deposit."
+            }
+        }
+    }
+
+    fun updateFundContribution(
+        group: ExpenseGroup,
+        contributionId: String,
+        memberId: String,
+        amountCents: Long,
+        contributedAtMillis: Long,
+        note: String?,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repository.updateGroupFundContribution(
+                group = group,
+                contributionId = contributionId,
+                memberId = memberId,
+                amountCents = amountCents,
+                contributedAtMillis = contributedAtMillis,
+                note = note
+            ).onSuccess {
+                _snackbarMessage.value = "Fund deposit updated."
+                onSuccess()
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Failed to update fund deposit."
+            }
+        }
+    }
+
+    fun deleteFundContribution(groupId: String, contributionId: String) {
+        viewModelScope.launch {
+            repository.deleteGroupFundContribution(groupId, contributionId)
+                .onSuccess { _snackbarMessage.value = "Fund deposit deleted." }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Failed to delete fund deposit."
+                }
+        }
+    }
+
     fun recordSettlement(
         group: ExpenseGroup,
         transfer: SuggestedTransfer,
@@ -479,7 +600,8 @@ class MainViewModel(
             repository.syncMemberUidsToGroupItems(
                 group = detail.group,
                 expenses = detail.expenses,
-                settlements = detail.settlements
+                settlements = detail.settlements,
+                contributions = detail.fundContributions
             )
         }
     }

@@ -3,11 +3,16 @@ package com.example
 import com.example.domain.AccountAnalyticsCalculator
 import com.example.domain.AnalyticsPeriod
 import com.example.domain.ExpenseSourceFilter
+import com.example.domain.GroupFundCalculator
 import com.example.domain.OfflineReceiptParser
 import com.example.domain.SettlementCalculator
+import com.example.domain.YearMonthKey
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseGroup
+import com.example.model.ExpensePaymentSource
+import com.example.model.GROUP_FUND_PAYER_ID
 import com.example.model.GroupExpense
+import com.example.model.GroupFundContribution
 import com.example.model.GroupMember
 import com.example.model.PersonalExpense
 import com.example.model.SettlementRecord
@@ -243,5 +248,150 @@ class DomainEnginesTest {
         assertEquals(3000L, yearlyGroupOnly.filteredTotalCents)
         assertEquals(12, yearlyGroupOnly.timeBuckets.size)
         assertEquals(ExpenseCategory.LODGING, yearlyGroupOnly.categoryBreakdown.single().category)
+    }
+
+    @Test
+    fun `group fund carries forward unused balance across months and handles fund plus member shortfall`() {
+        val tz = TimeZone.getTimeZone("UTC")
+        fun utcMillis(year: Int, monthZeroBased: Int, day: Int): Long =
+            Calendar.getInstance(tz).apply {
+                set(year, monthZeroBased, day, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+
+        val nov5 = utcMillis(2026, Calendar.NOVEMBER, 5)
+        val nov12 = utcMillis(2026, Calendar.NOVEMBER, 12)
+        val dec3 = utcMillis(2026, Calendar.DECEMBER, 3)
+        val dec10 = utcMillis(2026, Calendar.DECEMBER, 10)
+        val dec20 = utcMillis(2026, Calendar.DECEMBER, 20)
+
+        // November: Alex adds $100, Maya adds $100 -> $200 fund
+        // November expense: $120 paid fully from Fund ($40 each) -> $80 carries forward to December!
+        // December: Maya adds $20 (fund pool becomes $80 carry + $20 = $100)
+        // December expense 1: $150 total -> $100 from Fund + $50 paid directly by Alex ($50 each share)
+        // Total spend: $120 + $150 = $270 -> $90 share each.
+        // Paid total: Alex = $100 fund + $50 direct = $150 (net +$60)
+        //             Maya = $100 fund + $20 fund = $120 (net +$30)
+        //             Sam  = $0 (net -$90)
+        val contributions = listOf(
+            GroupFundContribution(
+                id = "c1",
+                groupId = "trip_1",
+                memberId = "alex",
+                amountCents = 10000L,
+                contributedAtMillis = nov5
+            ),
+            GroupFundContribution(
+                id = "c2",
+                groupId = "trip_1",
+                memberId = "maya",
+                amountCents = 10000L,
+                contributedAtMillis = nov5
+            ),
+            GroupFundContribution(
+                id = "c3",
+                groupId = "trip_1",
+                memberId = "maya",
+                amountCents = 2000L,
+                contributedAtMillis = dec3
+            )
+        )
+
+        val expenses = listOf(
+            GroupExpense(
+                id = "e1",
+                groupId = "trip_1",
+                amountCents = 12000L,
+                paidByMemberId = GROUP_FUND_PAYER_ID,
+                paymentSource = ExpensePaymentSource.FUND.name,
+                fundPaidCents = 12000L,
+                participantIds = listOf("alex", "maya", "sam"),
+                splits = mapOf("alex" to 4000L, "maya" to 4000L, "sam" to 4000L),
+                occurredAtMillis = nov12
+            ),
+            GroupExpense(
+                id = "e2",
+                groupId = "trip_1",
+                amountCents = 15000L,
+                paidByMemberId = "alex",
+                paymentSource = ExpensePaymentSource.FUND_PLUS_MEMBER.name,
+                fundPaidCents = 10000L,
+                participantIds = listOf("alex", "maya", "sam"),
+                splits = mapOf("alex" to 5000L, "maya" to 5000L, "sam" to 5000L),
+                occurredAtMillis = dec10
+            )
+        )
+
+        val summary = GroupFundCalculator.computeFundSummary(
+            contributions = contributions,
+            expenses = expenses,
+            referenceMonth = YearMonthKey(2027, Calendar.JANUARY),
+            timeZone = tz
+        )
+
+        val novLedger = summary.ledgerForMonth(YearMonthKey(2026, Calendar.NOVEMBER), contributions, expenses)
+        assertEquals(0L, novLedger.openingCarryForwardCents)
+        assertEquals(20000L, novLedger.contributionsCents)
+        assertEquals(12000L, novLedger.fundSpentCents)
+        assertEquals(8000L, novLedger.closingCarryForwardCents)
+
+        val decLedger = summary.ledgerForMonth(YearMonthKey(2026, Calendar.DECEMBER), contributions, expenses)
+        assertEquals(8000L, decLedger.openingCarryForwardCents) // carried forward from Nov!
+        assertEquals(2000L, decLedger.contributionsCents)
+        assertEquals(10000L, decLedger.fundSpentCents)
+        assertEquals(5000L, decLedger.memberDirectSpentCents)
+        assertEquals(0L, decLedger.closingCarryForwardCents)
+
+        val janLedger = summary.ledgerForMonth(YearMonthKey(2027, Calendar.JANUARY), contributions, expenses)
+        assertEquals(0L, janLedger.openingCarryForwardCents)
+
+        val plan = SettlementCalculator.buildSettlementPlan(
+            group = tripGroup,
+            expenses = expenses,
+            settlements = emptyList(),
+            contributions = contributions
+        )
+
+        val alexBal = plan.balances.first { it.member.id == "alex" }
+        val mayaBal = plan.balances.first { it.member.id == "maya" }
+        val samBal = plan.balances.first { it.member.id == "sam" }
+
+        assertEquals(15000L, alexBal.paidCents)
+        assertEquals(10000L, alexBal.fundContributedCents)
+        assertEquals(5000L, alexBal.directPaidCents)
+        assertEquals(9000L, alexBal.owedShareCents)
+        assertEquals(6000L, alexBal.netCents)
+
+        assertEquals(12000L, mayaBal.paidCents)
+        assertEquals(3000L, mayaBal.netCents)
+
+        assertEquals(0L, samBal.paidCents)
+        assertEquals(-9000L, samBal.netCents)
+
+        assertEquals(2, plan.suggestedTransfers.size)
+        assertEquals(6000L, plan.suggestedTransfers.first { it.toMember.id == "alex" }.amountCents)
+        assertEquals(3000L, plan.suggestedTransfers.first { it.toMember.id == "maya" }.amountCents)
+        assertTrue(plan.fundTopUps.isEmpty())
+
+        // Deficit scenario: add a $30 Fund expense when fund balance is $0 -> debtors must top up Fund by $30!
+        val deficitExpenses = expenses + GroupExpense(
+            id = "e3",
+            groupId = "trip_1",
+            amountCents = 3000L,
+            paidByMemberId = GROUP_FUND_PAYER_ID,
+            paymentSource = ExpensePaymentSource.FUND.name,
+            fundPaidCents = 3000L,
+            participantIds = listOf("alex", "maya", "sam"),
+            splits = mapOf("alex" to 1000L, "maya" to 1000L, "sam" to 1000L),
+            occurredAtMillis = dec20
+        )
+        val deficitPlan = SettlementCalculator.buildSettlementPlan(
+            group = tripGroup,
+            expenses = deficitExpenses,
+            settlements = emptyList(),
+            contributions = contributions
+        )
+        assertEquals(-3000L, deficitPlan.fundBalanceCents)
+        assertEquals(3000L, deficitPlan.fundTopUps.sumOf { it.amountCents })
     }
 }

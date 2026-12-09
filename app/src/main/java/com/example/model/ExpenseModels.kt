@@ -48,6 +48,19 @@ enum class SplitType(val label: String) {
     }
 }
 
+const val GROUP_FUND_PAYER_ID = "GROUP_FUND"
+
+enum class ExpensePaymentSource(val label: String) {
+    MEMBER("Member Paid"),
+    FUND("Group Fund"),
+    FUND_PLUS_MEMBER("Fund + Member");
+
+    companion object {
+        fun fromRaw(raw: String?): ExpensePaymentSource? =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
@@ -114,6 +127,8 @@ data class GroupExpense(
     val amountCents: Long = 0L,
     val category: String = ExpenseCategory.OTHER.name,
     val paidByMemberId: String = "",
+    val paymentSource: String = ExpensePaymentSource.MEMBER.name,
+    val fundPaidCents: Long? = null,
     val splitScope: String = SplitScope.ALL.name,
     val splitType: String = SplitType.EQUAL.name,
     val participantIds: List<String> = emptyList(),
@@ -129,7 +144,48 @@ data class GroupExpense(
     fun categoryEnum(): ExpenseCategory = ExpenseCategory.fromRaw(category)
     fun splitScopeEnum(): SplitScope = SplitScope.fromRaw(splitScope)
     fun splitTypeEnum(): SplitType = SplitType.fromRaw(splitType)
+
+    fun paymentSourceEnum(): ExpensePaymentSource {
+        ExpensePaymentSource.fromRaw(paymentSource)?.let { explicit ->
+            if (explicit == ExpensePaymentSource.MEMBER && paidByMemberId == GROUP_FUND_PAYER_ID) {
+                return ExpensePaymentSource.FUND
+            }
+            return explicit
+        }
+        return if (paidByMemberId == GROUP_FUND_PAYER_ID) {
+            ExpensePaymentSource.FUND
+        } else {
+            ExpensePaymentSource.MEMBER
+        }
+    }
+
+    fun resolvedFundPaidCents(): Long {
+        val clampedTotal = amountCents.coerceAtLeast(0L)
+        val explicit = fundPaidCents
+        if (explicit != null) {
+            return explicit.coerceIn(0L, clampedTotal)
+        }
+        return if (paymentSourceEnum() == ExpensePaymentSource.FUND) clampedTotal else 0L
+    }
+
+    fun resolvedMemberPaidCents(): Long =
+        (amountCents.coerceAtLeast(0L) - resolvedFundPaidCents()).coerceAtLeast(0L)
 }
+
+@Keep
+@IgnoreExtraProperties
+data class GroupFundContribution(
+    @DocumentId val id: String = "",
+    val groupId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdBy: String = "",
+    val memberId: String = "",
+    val amountCents: Long = 0L,
+    val note: String? = null,
+    val contributedAtMillis: Long = System.currentTimeMillis(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 @Keep
 @IgnoreExtraProperties

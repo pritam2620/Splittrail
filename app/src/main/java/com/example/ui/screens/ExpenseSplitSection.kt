@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -44,6 +47,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.domain.SettlementCalculator
 import com.example.model.ExpenseGroup
+import com.example.model.ExpensePaymentSource
+import com.example.model.GROUP_FUND_PAYER_ID
 import com.example.model.GroupMember
 import com.example.model.SplitScope
 import com.example.model.SplitType
@@ -58,6 +63,11 @@ import kotlin.math.roundToLong
 fun GroupSplitSection(
     group: ExpenseGroup,
     amountCentsPreview: Long,
+    availableFundCents: Long?,
+    paymentSource: ExpensePaymentSource,
+    onPaymentSourceChange: (ExpensePaymentSource) -> Unit,
+    fundPaidAmountText: String,
+    onFundPaidAmountTextChange: (String) -> Unit,
     paidByMemberId: String,
     onPaidByChange: (String) -> Unit,
     splitScope: SplitScope,
@@ -83,20 +93,188 @@ fun GroupSplitSection(
         }
     }
 
-    // Paid by selector
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Paid By", style = MaterialTheme.typography.labelLarge)
+    // Paid by / Group Fund selector
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Paid Through", style = MaterialTheme.typography.labelLarge)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val isFundSelected = paymentSource == ExpensePaymentSource.FUND ||
+                paymentSource == ExpensePaymentSource.FUND_PLUS_MEMBER
+            val fundChipLabel = if (availableFundCents != null) {
+                "Group Fund (${formatCurrency(availableFundCents, group.currency)} avail.)"
+            } else {
+                "Group Fund"
+            }
+            FilterChip(
+                selected = isFundSelected,
+                onClick = {
+                    val avail = availableFundCents
+                    if (avail != null && amountCentsPreview > 0L && avail in 1L until amountCentsPreview) {
+                        onPaymentSourceChange(ExpensePaymentSource.FUND_PLUS_MEMBER)
+                        onFundPaidAmountTextChange(String.format(Locale.US, "%.2f", avail / 100.0))
+                        if (paidByMemberId.isBlank() || paidByMemberId == GROUP_FUND_PAYER_ID) {
+                            group.members.firstOrNull()?.id?.let(onPaidByChange)
+                        }
+                    } else {
+                        onPaymentSourceChange(ExpensePaymentSource.FUND)
+                        onPaidByChange(GROUP_FUND_PAYER_ID)
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.AccountBalanceWallet,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                label = { Text(fundChipLabel) },
+                modifier = Modifier.testTag("paid_by_group_fund")
+            )
+
             group.members.forEach { member ->
                 FilterChip(
-                    selected = paidByMemberId == member.id,
-                    onClick = { onPaidByChange(member.id) },
+                    selected = paymentSource == ExpensePaymentSource.MEMBER && paidByMemberId == member.id,
+                    onClick = {
+                        onPaymentSourceChange(ExpensePaymentSource.MEMBER)
+                        onPaidByChange(member.id)
+                    },
                     label = { Text(member.name) },
                     modifier = Modifier.testTag("paid_by_${member.id}")
                 )
+            }
+        }
+
+        if (paymentSource == ExpensePaymentSource.FUND && availableFundCents != null && amountCentsPreview > 0L) {
+            if (availableFundCents >= amountCentsPreview) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Covered by Group Fund • ${formatCurrency(availableFundCents - amountCentsPreview, group.currency)} will remain in fund",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else {
+                val shortfallCents = amountCentsPreview - availableFundCents.coerceAtLeast(0L)
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (availableFundCents > 0L) {
+                                "Group Fund has ${formatCurrency(availableFundCents, group.currency)} — short by ${formatCurrency(shortfallCents, group.currency)}."
+                            } else {
+                                "Group Fund balance is ${formatCurrency(availableFundCents, group.currency)} — ${formatCurrency(shortfallCents, group.currency)} needed."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (availableFundCents > 0L) {
+                                AssistChip(
+                                    onClick = {
+                                        onPaymentSourceChange(ExpensePaymentSource.FUND_PLUS_MEMBER)
+                                        onFundPaidAmountTextChange(
+                                            String.format(Locale.US, "%.2f", availableFundCents / 100.0)
+                                        )
+                                        if (paidByMemberId.isBlank() || paidByMemberId == GROUP_FUND_PAYER_ID) {
+                                            group.members.firstOrNull()?.id?.let(onPaidByChange)
+                                        }
+                                    },
+                                    label = {
+                                        Text("Use ${formatCurrency(availableFundCents, group.currency)} Fund + Member pays rest")
+                                    },
+                                    modifier = Modifier.testTag("switch_to_fund_plus_member")
+                                )
+                            }
+                            AssistChip(
+                                onClick = {
+                                    onPaymentSourceChange(ExpensePaymentSource.MEMBER)
+                                    val fallbackMember = if (paidByMemberId.isBlank() || paidByMemberId == GROUP_FUND_PAYER_ID) {
+                                        group.members.firstOrNull()?.id ?: ""
+                                    } else paidByMemberId
+                                    onPaidByChange(fallbackMember)
+                                },
+                                label = { Text("Member pays full amount") },
+                                modifier = Modifier.testTag("switch_to_member_paid")
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (paymentSource == ExpensePaymentSource.FUND_PLUS_MEMBER) {
+            val parsedFundCents = (parseAmountToCents(fundPaidAmountText) ?: 0L).coerceIn(0L, amountCentsPreview)
+            val memberExtraCents = (amountCentsPreview - parsedFundCents).coerceAtLeast(0L)
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = fundPaidAmountText,
+                            onValueChange = onFundPaidAmountTextChange,
+                            label = { Text("From Fund (${group.currency})") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("fund_portion_input")
+                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "Member Pays",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = formatCurrency(memberExtraCents, group.currency),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Who paid the remaining ${formatCurrency(memberExtraCents, group.currency)}?",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        group.members.forEach { member ->
+                            FilterChip(
+                                selected = paidByMemberId == member.id,
+                                onClick = { onPaidByChange(member.id) },
+                                label = { Text(member.name) },
+                                modifier = Modifier.testTag("shortfall_payer_${member.id}")
+                            )
+                        }
+                    }
+                }
             }
         }
     }

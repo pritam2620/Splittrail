@@ -214,7 +214,16 @@
         },
         "paidByMemberId": {
           "type": "string",
-          "description": "ID of the group member who paid"
+          "description": "ID of the group member who paid (or GROUP_FUND when fully fund-paid)"
+        },
+        "paymentSource": {
+          "type": "string",
+          "enum": ["MEMBER", "FUND", "FUND_PLUS_MEMBER"],
+          "description": "Optional payment source: direct member, group fund, or fund plus member shortfall"
+        },
+        "fundPaidCents": {
+          "type": "integer",
+          "description": "Optional amount in integer cents covered by the group fund"
         },
         "splitScope": {
           "type": "string",
@@ -355,6 +364,61 @@
         }
       },
       "required": ["groupId", "groupName", "createdBy", "createdAt"]
+    },
+    "GroupFundContribution": {
+      "title": "GroupFundContribution",
+      "description": "Contribution paid into a group's shared expense fund on a specific date",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "description": "Parent group document ID"
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Denormalized Firebase Auth UIDs authorized to read/write this fund deposit"
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Creator Firebase Auth UID"
+        },
+        "memberId": {
+          "type": "string",
+          "description": "Member ID of the contributor who deposited money into the fund"
+        },
+        "amountCents": {
+          "type": "integer",
+          "description": "Deposited amount in integer cents"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional note about the fund deposit"
+        },
+        "contributedAtMillis": {
+          "type": "integer",
+          "description": "Contribution date in epoch milliseconds"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()"
+        }
+      },
+      "required": [
+        "groupId",
+        "memberUids",
+        "createdBy",
+        "memberId",
+        "amountCents",
+        "contributedAtMillis",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -377,6 +441,10 @@
     "/groups/{groupId}/settlements/{settlementId}": {
       "schema": { "$ref": "#/entities/SettlementRecord" },
       "description": "Recorded group debt settlements"
+    },
+    "/groups/{groupId}/fund_contributions/{contributionId}": {
+      "schema": { "$ref": "#/entities/GroupFundContribution" },
+      "description": "Shared group fund deposits tracking who paid how much and on which date"
     },
     "/group_invites/{inviteCode}": {
       "schema": { "$ref": "#/entities/GroupInvite" },

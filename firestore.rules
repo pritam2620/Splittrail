@@ -147,6 +147,33 @@ service cloud.firestore {
              (!('longitude' in data) || (data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0)) &&
              (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 100)) &&
              (!('receiptSummary' in data) || (data.receiptSummary is string && data.receiptSummary.size() <= 500)) &&
+             (!('paymentSource' in data) || (data.paymentSource is string && data.paymentSource in ['MEMBER', 'FUND', 'FUND_PLUS_MEMBER'])) &&
+             (!('fundPaidCents' in data) || (data.fundPaidCents is int && data.fundPaidCents >= 0 && data.fundPaidCents <= data.amountCents)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidGroupFundContribution(data, groupId) {
+      return data.groupId is string &&
+             data.groupId == groupId &&
+             data.memberUids is list &&
+             data.memberUids.size() >= 1 &&
+             data.memberUids.size() <= 20 &&
+             data.memberUids[0] is string &&
+             data.createdBy is string &&
+             data.createdBy.size() >= 1 &&
+             data.createdBy.size() <= 128 &&
+             data.memberId is string &&
+             data.memberId.size() >= 1 &&
+             data.memberId.size() <= 64 &&
+             data.amountCents is int &&
+             data.amountCents > 0 &&
+             data.amountCents <= 1000000000 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 120)) &&
+             data.contributedAtMillis is int &&
+             data.contributedAtMillis > 0 &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
@@ -254,18 +281,19 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(groupId) &&
                        isValidExpenseGroup(incoming()) &&
-                       incoming().createdBy == existing().createdBy &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().inviteCode == existing().inviteCode &&
                        (
                          // Action: Existing member edits group or adds local buddies
                          (
+                           incoming().createdBy == existing().createdBy &&
                            request.auth.uid in existing().memberUids &&
-                           existing().createdBy in incoming().memberUids &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currency', 'tripMode', 'members', 'memberUids', 'updatedAt'])
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currency', 'tripMode', 'members', 'updatedAt'])
                          ) ||
                          // Action: Authenticated user joins via invite code
                          (
+                           incoming().createdBy == existing().createdBy &&
                            !(request.auth.uid in existing().memberUids) &&
                            request.auth.uid in incoming().memberUids &&
                            incoming().memberUids.hasAll(existing().memberUids) &&
@@ -274,6 +302,33 @@ service cloud.firestore {
                            incoming().currency == existing().currency &&
                            incoming().tripMode == existing().tripMode &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt'])
+                         ) ||
+                         // Action: Non-creator member leaves group
+                         (
+                           incoming().createdBy == existing().createdBy &&
+                           request.auth.uid != existing().createdBy &&
+                           request.auth.uid in existing().memberUids &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().name == existing().name &&
+                           incoming().currency == existing().currency &&
+                           incoming().tripMode == existing().tripMode &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'members', 'updatedAt'])
+                         ) ||
+                         // Action: Creator leaves multi-member group and transfers ownership to a remaining member
+                         (
+                           request.auth.uid == existing().createdBy &&
+                           request.auth.uid in existing().memberUids &&
+                           existing().memberUids.size() >= 2 &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().createdBy in incoming().memberUids &&
+                           incoming().name == existing().name &&
+                           incoming().currency == existing().currency &&
+                           incoming().tripMode == existing().tripMode &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['createdBy', 'memberUids', 'members', 'updatedAt'])
                          )
                        );
 
@@ -282,7 +337,15 @@ service cloud.firestore {
       // 4. Group Expenses (Denormalized memberUids for fast rule-enforced queries)
       match /expenses/{expenseId} {
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
-        allow get, delete: if isSignedIn() && isValidId(groupId) && isValidId(expenseId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(expenseId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(expenseId) &&
+                         (
+                           request.auth.uid in existing().memberUids ||
+                           (exists(/databases/$(database)/documents/groups/$(groupId)) &&
+                            get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy == request.auth.uid)
+                         );
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -293,7 +356,7 @@ service cloud.firestore {
                          exists(/databases/$(database)/documents/groups/$(groupId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids &&
                          incoming().keys().hasAll(['groupId', 'memberUids', 'createdBy', 'title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'splitScope', 'splitType', 'participantIds', 'splits', 'occurredAtMillis', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['groupId', 'memberUids', 'createdBy', 'title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'splitScope', 'splitType', 'participantIds', 'splits', 'latitude', 'longitude', 'locationLabel', 'receiptSummary', 'occurredAtMillis', 'createdAt', 'updatedAt']);
+                         incoming().keys().hasOnly(['groupId', 'memberUids', 'createdBy', 'title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'paymentSource', 'fundPaidCents', 'splitScope', 'splitType', 'participantIds', 'splits', 'latitude', 'longitude', 'locationLabel', 'receiptSummary', 'occurredAtMillis', 'createdAt', 'updatedAt']);
 
         allow update: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -303,13 +366,21 @@ service cloud.firestore {
                          incoming().groupId == existing().groupId &&
                          incoming().createdBy == existing().createdBy &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'splitScope', 'splitType', 'participantIds', 'splits', 'latitude', 'longitude', 'locationLabel', 'receiptSummary', 'occurredAtMillis', 'memberUids', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'merchant', 'amountCents', 'category', 'paidByMemberId', 'paymentSource', 'fundPaidCents', 'splitScope', 'splitType', 'participantIds', 'splits', 'latitude', 'longitude', 'locationLabel', 'receiptSummary', 'occurredAtMillis', 'memberUids', 'updatedAt']);
       }
 
       // 5. Group Settlements (Denormalized memberUids)
       match /settlements/{settlementId} {
         allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
-        allow get, delete: if isSignedIn() && isValidId(groupId) && isValidId(settlementId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(settlementId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(settlementId) &&
+                         (
+                           request.auth.uid in existing().memberUids ||
+                           (exists(/databases/$(database)/documents/groups/$(groupId)) &&
+                            get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy == request.auth.uid)
+                         );
 
         allow create: if isSignedIn() &&
                          isValidId(groupId) &&
@@ -321,6 +392,51 @@ service cloud.firestore {
                          request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids &&
                          incoming().keys().hasAll(['groupId', 'memberUids', 'createdBy', 'fromMemberId', 'toMemberId', 'amountCents', 'settledAtMillis', 'createdAt']) &&
                          incoming().keys().hasOnly(['groupId', 'memberUids', 'createdBy', 'fromMemberId', 'toMemberId', 'amountCents', 'note', 'settledAtMillis', 'createdAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(settlementId) &&
+                         isValidSettlementRecord(incoming(), groupId) &&
+                         request.auth.uid in existing().memberUids &&
+                         incoming().groupId == existing().groupId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+      }
+
+      // 6. Group Fund Contributions (Denormalized memberUids)
+      match /fund_contributions/{contributionId} {
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow get: if isSignedIn() && isValidId(groupId) && isValidId(contributionId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(contributionId) &&
+                         (
+                           request.auth.uid in existing().memberUids ||
+                           (exists(/databases/$(database)/documents/groups/$(groupId)) &&
+                            get(/databases/$(database)/documents/groups/$(groupId)).data.createdBy == request.auth.uid)
+                         );
+
+        allow create: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(contributionId) &&
+                         isValidGroupFundContribution(incoming(), groupId) &&
+                         incoming().createdBy == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         exists(/databases/$(database)/documents/groups/$(groupId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberUids &&
+                         incoming().keys().hasAll(['groupId', 'memberUids', 'createdBy', 'memberId', 'amountCents', 'contributedAtMillis', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['groupId', 'memberUids', 'createdBy', 'memberId', 'amountCents', 'note', 'contributedAtMillis', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(groupId) &&
+                         isValidId(contributionId) &&
+                         isValidGroupFundContribution(incoming(), groupId) &&
+                         request.auth.uid in existing().memberUids &&
+                         incoming().groupId == existing().groupId &&
+                         incoming().createdBy == existing().createdBy &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'amountCents', 'note', 'contributedAtMillis', 'memberUids', 'updatedAt']);
       }
     }
 
@@ -338,7 +454,13 @@ service cloud.firestore {
                        exists(/databases/$(database)/documents/groups/$(incoming().groupId)) &&
                        get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.createdBy == request.auth.uid;
 
-      allow delete: if isSignedIn() && isValidId(inviteCode) && existing().createdBy == request.auth.uid;
+      allow delete: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       (
+                         existing().createdBy == request.auth.uid ||
+                         !exists(/databases/$(database)/documents/groups/$(existing().groupId)) ||
+                         get(/databases/$(database)/documents/groups/$(existing().groupId)).data.createdBy == request.auth.uid
+                       );
     }
   }
 }

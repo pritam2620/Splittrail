@@ -74,8 +74,11 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.domain.ParsedReceiptDraft
 import com.example.domain.SettlementCalculator
+import com.example.domain.YearMonthKey
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseGroup
+import com.example.model.ExpensePaymentSource
+import com.example.model.GROUP_FUND_PAYER_ID
 import com.example.model.GroupExpense
 import com.example.model.GroupMember
 import com.example.model.PersonalExpense
@@ -84,6 +87,7 @@ import com.example.model.SplitType
 import com.example.model.formatCurrency
 import com.example.model.parseAmountToCents
 import com.example.ui.components.OsmLocationPickerDialog
+import com.example.viewmodel.GroupDetailUiModel
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -96,6 +100,7 @@ import java.util.TimeZone
 fun AddExpenseBottomSheet(
     groups: List<ExpenseGroup>,
     initialGroupId: String?,
+    selectedGroupDetail: GroupDetailUiModel? = null,
     editingPersonalExpense: PersonalExpense? = null,
     editingGroupExpense: GroupExpense? = null,
     defaultCurrency: String,
@@ -122,6 +127,8 @@ fun AddExpenseBottomSheet(
         amountCents: Long,
         category: ExpenseCategory,
         paidByMemberId: String,
+        paymentSource: ExpensePaymentSource,
+        fundPaidCents: Long?,
         splitScope: SplitScope,
         splitType: SplitType,
         participantIds: List<String>,
@@ -192,12 +199,44 @@ fun AddExpenseBottomSheet(
         mutableStateOf(editingPersonalExpense?.receiptSummary ?: editingGroupExpense?.receiptSummary)
     }
 
+    val matchingGroupDetail = selectedGroupDetail?.takeIf { selectedGroup != null && it.group.id == selectedGroup.id }
+    val availableFundForSelectedMonth = remember(matchingGroupDetail, occurredAtMillis, editingGroupExpense) {
+        matchingGroupDetail?.let { detail ->
+            val monthKey = YearMonthKey.fromMillis(occurredAtMillis)
+            val baseAvailable = detail.fundSummary.availableBalanceThroughMonth(
+                month = monthKey,
+                allContributions = detail.fundContributions,
+                allExpenses = detail.expenses
+            )
+            // If editing an existing fund expense in this same month, add back its old fund draw
+            val editedCreditBack = editingGroupExpense?.let { old ->
+                if (YearMonthKey.fromMillis(old.occurredAtMillis) <= monthKey) old.resolvedFundPaidCents()
+                else 0L
+            } ?: 0L
+            baseAvailable + editedCreditBack
+        }
+    }
+
     // Group splitting state
+    var paymentSource by remember(editKey, selectedGroup?.id) {
+        val initialSource = editingGroupExpense?.paymentSourceEnum()
+            ?: if (availableFundForSelectedMonth != null && availableFundForSelectedMonth > 0L) {
+                ExpensePaymentSource.FUND
+            } else {
+                ExpensePaymentSource.MEMBER
+            }
+        mutableStateOf(initialSource)
+    }
     var paidByMemberId by remember(editKey, selectedGroup?.id) {
+        val initialPayer = editingGroupExpense?.paidByMemberId?.takeIf { it.isNotBlank() }
+            ?: if (paymentSource == ExpensePaymentSource.FUND) GROUP_FUND_PAYER_ID
+            else selectedGroup?.members?.firstOrNull()?.id ?: ""
+        mutableStateOf(initialPayer)
+    }
+    var fundPaidAmountText by remember(editKey, selectedGroup?.id) {
+        val initialFund = editingGroupExpense?.resolvedFundPaidCents() ?: 0L
         mutableStateOf(
-            editingGroupExpense?.paidByMemberId?.takeIf { it.isNotBlank() }
-                ?: selectedGroup?.members?.firstOrNull()?.id
-                ?: ""
+            if (initialFund > 0L) String.format(Locale.US, "%.2f", initialFund / 100.0) else ""
         )
     }
     var splitScope by remember(editKey) {
@@ -311,6 +350,7 @@ fun AddExpenseBottomSheet(
                     text = when {
                         isEditingGroup -> "Modify Shared Expense"
                         isEditingPersonal -> "Modify Personal Expense"
+                        initialGroupId == null -> "Add Personal Expense"
                         else -> "Add Expense"
                     },
                     style = MaterialTheme.typography.headlineSmall
@@ -446,7 +486,8 @@ fun AddExpenseBottomSheet(
                 }
             }
 
-            if (!isEditMode && groups.isNotEmpty()) {
+            val hasOpenGroupContext = initialGroupId != null && selectedGroup != null
+            if (!isEditMode && hasOpenGroupContext) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = !isGroupMode,
@@ -462,10 +503,12 @@ fun AddExpenseBottomSheet(
                         shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         modifier = Modifier.testTag("mode_group_button")
                     ) {
-                        Text("Shared Group")
+                        Text("Shared Expense")
                     }
                 }
-            } else if (isEditingGroup && selectedGroup != null) {
+            }
+
+            if ((isEditingGroup || (isGroupMode && hasOpenGroupContext)) && selectedGroup != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = CircleShape
@@ -595,7 +638,7 @@ fun AddExpenseBottomSheet(
             }
 
             if (isGroupMode && selectedGroup != null) {
-                if (!isEditingGroup && groups.size > 1) {
+                if (!isEditingGroup && initialGroupId == null && groups.size > 1) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Group / Trip", style = MaterialTheme.typography.labelLarge)
                         Row(
@@ -618,6 +661,11 @@ fun AddExpenseBottomSheet(
                 GroupSplitSection(
                     group = selectedGroup,
                     amountCentsPreview = parseAmountToCents(amountText) ?: 0L,
+                    availableFundCents = availableFundForSelectedMonth,
+                    paymentSource = paymentSource,
+                    onPaymentSourceChange = { paymentSource = it },
+                    fundPaidAmountText = fundPaidAmountText,
+                    onFundPaidAmountTextChange = { fundPaidAmountText = it },
                     paidByMemberId = paidByMemberId,
                     onPaidByChange = { paidByMemberId = it },
                     splitScope = splitScope,
@@ -731,13 +779,35 @@ fun AddExpenseBottomSheet(
                             validationError = splitResult.errorMessage ?: "Invalid split distribution."
                             return@Button
                         }
+                        val resolvedFundPaidCents = when (paymentSource) {
+                            ExpensePaymentSource.MEMBER -> 0L
+                            ExpensePaymentSource.FUND -> parsedCents
+                            ExpensePaymentSource.FUND_PLUS_MEMBER -> {
+                                val entered = parseAmountToCents(fundPaidAmountText) ?: 0L
+                                if (entered <= 0L || entered >= parsedCents) {
+                                    validationError = "Fund portion must be between 0.01 and total expense amount."
+                                    return@Button
+                                }
+                                entered
+                            }
+                        }
+                        val resolvedPaidBy = when (paymentSource) {
+                            ExpensePaymentSource.FUND -> GROUP_FUND_PAYER_ID
+                            ExpensePaymentSource.MEMBER,
+                            ExpensePaymentSource.FUND_PLUS_MEMBER -> {
+                                paidByMemberId.takeIf { it.isNotBlank() && it != GROUP_FUND_PAYER_ID }
+                                    ?: selectedGroup.members.first().id
+                            }
+                        }
                         onSaveGroup(
                             selectedGroup,
                             title,
                             merchant,
                             parsedCents,
                             category,
-                            paidByMemberId.ifBlank { selectedGroup.members.first().id },
+                            resolvedPaidBy,
+                            paymentSource,
+                            resolvedFundPaidCents,
                             splitScope,
                             splitType,
                             participants,

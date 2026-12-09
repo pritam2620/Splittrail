@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -31,14 +33,19 @@ import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,9 +74,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.FundCreditHolder
+import com.example.domain.FundTopUpSuggestion
+import com.example.domain.GroupFundSummary
 import com.example.domain.MemberBalance
 import com.example.domain.SuggestedTransfer
+import com.example.domain.YearMonthKey
 import com.example.model.ExpenseGroup
+import com.example.model.ExpensePaymentSource
 import com.example.model.GroupExpense
 import com.example.model.SettlementRecord
 import com.example.model.SplitScope
@@ -86,6 +98,7 @@ import kotlin.math.roundToInt
 
 @Composable
 fun GroupsRouteScreen(
+    currentUserId: String,
     groupsState: UiState<List<ExpenseGroup>>,
     selectedGroupId: String?,
     selectedGroupDetailState: UiState<GroupDetailUiModel?>,
@@ -94,9 +107,14 @@ fun GroupsRouteScreen(
     onSelectGroup: (String?) -> Unit,
     onCreateGroup: (name: String, currency: String, tripMode: Boolean, creatorName: String, buddies: List<String>) -> Unit,
     onJoinGroup: (inviteCode: String, displayName: String) -> Unit,
+    onLeaveGroup: (ExpenseGroup) -> Unit,
+    onDeleteGroup: (ExpenseGroup) -> Unit,
     onAddMember: (ExpenseGroup, String) -> Unit,
     onEditGroupExpense: (ExpenseGroup, GroupExpense) -> Unit,
     onDeleteGroupExpense: (groupId: String, expenseId: String) -> Unit,
+    onAddFundContribution: (group: ExpenseGroup, memberId: String, amountCents: Long, contributedAtMillis: Long, note: String?, onSuccess: () -> Unit) -> Unit,
+    onUpdateFundContribution: (group: ExpenseGroup, contributionId: String, memberId: String, amountCents: Long, contributedAtMillis: Long, note: String?, onSuccess: () -> Unit) -> Unit,
+    onDeleteFundContribution: (groupId: String, contributionId: String) -> Unit,
     onRecordSettlement: (ExpenseGroup, SuggestedTransfer) -> Unit,
     onSyncMembers: (GroupDetailUiModel) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -105,22 +123,31 @@ fun GroupsRouteScreen(
 ) {
     if (selectedGroupId == null) {
         GroupsListScreen(
+            currentUserId = currentUserId,
             groupsState = groupsState,
             defaultDisplayName = defaultDisplayName,
             defaultCurrency = defaultCurrency,
             onGroupClick = onSelectGroup,
             onCreateGroup = onCreateGroup,
             onJoinGroup = onJoinGroup,
+            onLeaveGroup = onLeaveGroup,
+            onDeleteGroup = onDeleteGroup,
             modifier = modifier
         )
     } else {
         BackHandler { onSelectGroup(null) }
         GroupDetailScreen(
+            currentUserId = currentUserId,
             detailState = selectedGroupDetailState,
             onBack = { onSelectGroup(null) },
+            onLeaveGroup = onLeaveGroup,
+            onDeleteGroup = onDeleteGroup,
             onAddMember = onAddMember,
             onEditExpense = onEditGroupExpense,
             onDeleteExpense = onDeleteGroupExpense,
+            onAddFundContribution = onAddFundContribution,
+            onUpdateFundContribution = onUpdateFundContribution,
+            onDeleteFundContribution = onDeleteFundContribution,
             onRecordSettlement = onRecordSettlement,
             onSyncMembers = onSyncMembers,
             onShowMessage = onShowMessage,
@@ -132,16 +159,21 @@ fun GroupsRouteScreen(
 
 @Composable
 private fun GroupsListScreen(
+    currentUserId: String,
     groupsState: UiState<List<ExpenseGroup>>,
     defaultDisplayName: String,
     defaultCurrency: String,
     onGroupClick: (String) -> Unit,
     onCreateGroup: (name: String, currency: String, tripMode: Boolean, creatorName: String, buddies: List<String>) -> Unit,
     onJoinGroup: (inviteCode: String, displayName: String) -> Unit,
+    onLeaveGroup: (ExpenseGroup) -> Unit,
+    onDeleteGroup: (ExpenseGroup) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var showJoinDialog by remember { mutableStateOf(false) }
+    var groupPendingLeave by remember { mutableStateOf<ExpenseGroup?>(null) }
+    var groupPendingRemove by remember { mutableStateOf<ExpenseGroup?>(null) }
 
     Column(
         modifier = modifier
@@ -231,7 +263,10 @@ private fun GroupsListScreen(
                         items(groups, key = { it.id }) { group ->
                             GroupSummaryCard(
                                 group = group,
-                                onClick = { onGroupClick(group.id) }
+                                canRemoveGroup = group.createdBy == currentUserId || group.memberUids.size <= 1,
+                                onClick = { onGroupClick(group.id) },
+                                onLeaveClick = { groupPendingLeave = group },
+                                onRemoveClick = { groupPendingRemove = group }
                             )
                         }
                     }
@@ -260,13 +295,40 @@ private fun GroupsListScreen(
             }
         )
     }
+
+    groupPendingLeave?.let { target ->
+        LeaveGroupConfirmDialog(
+            group = target,
+            currentUserId = currentUserId,
+            onDismiss = { groupPendingLeave = null },
+            onConfirm = {
+                groupPendingLeave = null
+                onLeaveGroup(target)
+            }
+        )
+    }
+
+    groupPendingRemove?.let { target ->
+        RemoveGroupConfirmDialog(
+            group = target,
+            onDismiss = { groupPendingRemove = null },
+            onConfirm = {
+                groupPendingRemove = null
+                onDeleteGroup(target)
+            }
+        )
+    }
 }
 
 @Composable
 private fun GroupSummaryCard(
     group: ExpenseGroup,
-    onClick: () -> Unit
+    canRemoveGroup: Boolean,
+    onClick: () -> Unit,
+    onLeaveClick: () -> Unit,
+    onRemoveClick: () -> Unit
 ) {
+    var showMenu by remember(group.id) { mutableStateOf(false) }
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -325,11 +387,58 @@ private fun GroupSummaryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = "Open group",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("group_menu_${group.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Group options",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Leave Group") },
+                        leadingIcon = {
+                            Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
+                        },
+                        onClick = {
+                            showMenu = false
+                            onLeaveClick()
+                        },
+                        modifier = Modifier.testTag("leave_group_menu_${group.id}")
+                    )
+                    if (canRemoveGroup) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Remove Group",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onRemoveClick()
+                            },
+                            modifier = Modifier.testTag("remove_group_menu_${group.id}")
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -337,11 +446,17 @@ private fun GroupSummaryCard(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun GroupDetailScreen(
+    currentUserId: String,
     detailState: UiState<GroupDetailUiModel?>,
     onBack: () -> Unit,
+    onLeaveGroup: (ExpenseGroup) -> Unit,
+    onDeleteGroup: (ExpenseGroup) -> Unit,
     onAddMember: (ExpenseGroup, String) -> Unit,
     onEditExpense: (ExpenseGroup, GroupExpense) -> Unit,
     onDeleteExpense: (groupId: String, expenseId: String) -> Unit,
+    onAddFundContribution: (group: ExpenseGroup, memberId: String, amountCents: Long, contributedAtMillis: Long, note: String?, onSuccess: () -> Unit) -> Unit,
+    onUpdateFundContribution: (group: ExpenseGroup, contributionId: String, memberId: String, amountCents: Long, contributedAtMillis: Long, note: String?, onSuccess: () -> Unit) -> Unit,
+    onDeleteFundContribution: (groupId: String, contributionId: String) -> Unit,
     onRecordSettlement: (ExpenseGroup, SuggestedTransfer) -> Unit,
     onSyncMembers: (GroupDetailUiModel) -> Unit,
     onShowMessage: (String) -> Unit,
@@ -351,6 +466,10 @@ private fun GroupDetailScreen(
     val clipboardManager = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var showDetailMenu by remember { mutableStateOf(false) }
+    var showLeaveDialog by remember { mutableStateOf(false) }
+    var showRemoveDialog by remember { mutableStateOf(false) }
+    var fundDepositSheetPrefill by remember { mutableStateOf<FundDepositPrefill?>(null) }
 
     when (detailState) {
         is UiState.Loading -> {
@@ -384,7 +503,11 @@ private fun GroupDetailScreen(
                 return
             }
 
-            LaunchedEffect(detail.group.memberUids.size, detail.expenses.size) {
+            LaunchedEffect(
+                detail.group.memberUids.size,
+                detail.expenses.size,
+                detail.fundContributions.size
+            ) {
                 onSyncMembers(detail)
             }
 
@@ -456,6 +579,52 @@ private fun GroupDetailScreen(
                             ) {
                                 Icon(Icons.Default.PersonAdd, contentDescription = "Add member")
                             }
+                            Box {
+                                IconButton(
+                                    onClick = { showDetailMenu = true },
+                                    modifier = Modifier.testTag("group_detail_menu_button")
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Group options")
+                                }
+                                DropdownMenu(
+                                    expanded = showDetailMenu,
+                                    onDismissRequest = { showDetailMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Leave Group") },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showDetailMenu = false
+                                            showLeaveDialog = true
+                                        },
+                                        modifier = Modifier.testTag("detail_leave_group_button")
+                                    )
+                                    if (group.createdBy == currentUserId || group.memberUids.size <= 1) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Remove Group",
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                showDetailMenu = false
+                                                showRemoveDialog = true
+                                            },
+                                            modifier = Modifier.testTag("detail_remove_group_button")
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         FlowRow(
@@ -479,13 +648,13 @@ private fun GroupDetailScreen(
                     }
                 }
 
-                val tabTitles = listOf("Expenses", "Balances", "Map")
+                val tabTitles = listOf("Expenses", "Fund", "Balances", "Map")
                 PrimaryTabRow(selectedTabIndex = selectedTab) {
                     tabTitles.forEachIndexed { index, title ->
                         Tab(
                             selected = selectedTab == index,
                             onClick = { selectedTab = index },
-                            text = { Text(title) },
+                            text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             modifier = Modifier.testTag("group_tab_${title.lowercase()}")
                         )
                     }
@@ -495,27 +664,83 @@ private fun GroupDetailScreen(
                     0 -> GroupExpensesTab(
                         group = group,
                         expenses = detail.expenses,
+                        fundSummary = detail.fundSummary,
+                        contributions = detail.fundContributions,
                         memberNames = memberNames,
+                        onOpenFundTab = { selectedTab = 1 },
+                        onOpenAddFund = { fundDepositSheetPrefill = FundDepositPrefill() },
                         onEditExpense = { expense -> onEditExpense(group, expense) },
                         onDeleteExpense = { expenseId -> onDeleteExpense(group.id, expenseId) },
                         onAddExpenseClick = { onOpenAddGroupExpense(group) }
                     )
 
-                    1 -> GroupBalancesTab(
+                    1 -> GroupFundTab(
                         group = group,
-                        balances = detail.balances,
-                        transfers = detail.suggestedTransfers,
-                        settlements = detail.settlements,
+                        expenses = detail.expenses,
+                        contributions = detail.fundContributions,
+                        fundSummary = detail.fundSummary,
                         memberNames = memberNames,
-                        onRecordSettlement = { transfer -> onRecordSettlement(group, transfer) }
+                        onOpenAddFundDeposit = { fundDepositSheetPrefill = FundDepositPrefill() },
+                        onEditContribution = { contribution ->
+                            fundDepositSheetPrefill = FundDepositPrefill(editingContribution = contribution)
+                        },
+                        onDeleteContribution = { contributionId ->
+                            onDeleteFundContribution(group.id, contributionId)
+                        }
                     )
 
-                    2 -> GroupMapTab(
+                    2 -> GroupBalancesTab(
+                        group = group,
+                        detail = detail,
+                        memberNames = memberNames,
+                        onRecordSettlement = { transfer -> onRecordSettlement(group, transfer) },
+                        onTopUpFund = { topUp ->
+                            fundDepositSheetPrefill = FundDepositPrefill(
+                                initialMemberId = topUp.member.id,
+                                initialAmountCents = topUp.amountCents,
+                                initialNote = "Group fund top-up"
+                            )
+                        }
+                    )
+
+                    3 -> GroupMapTab(
                         group = group,
                         expenses = detail.expenses,
                         memberNames = memberNames
                     )
                 }
+            }
+
+            fundDepositSheetPrefill?.let { prefill ->
+                FundContributionBottomSheet(
+                    group = group,
+                    prefill = prefill,
+                    onSave = { contributionId, memberId, amountCents, contributedAtMillis, note ->
+                        if (contributionId != null) {
+                            onUpdateFundContribution(
+                                group,
+                                contributionId,
+                                memberId,
+                                amountCents,
+                                contributedAtMillis,
+                                note
+                            ) {
+                                fundDepositSheetPrefill = null
+                            }
+                        } else {
+                            onAddFundContribution(
+                                group,
+                                memberId,
+                                amountCents,
+                                contributedAtMillis,
+                                note
+                            ) {
+                                fundDepositSheetPrefill = null
+                            }
+                        }
+                    },
+                    onDismiss = { fundDepositSheetPrefill = null }
+                )
             }
 
             if (showAddMemberDialog) {
@@ -562,50 +787,222 @@ private fun GroupDetailScreen(
                     }
                 )
             }
+
+            if (showLeaveDialog) {
+                LeaveGroupConfirmDialog(
+                    group = group,
+                    currentUserId = currentUserId,
+                    onDismiss = { showLeaveDialog = false },
+                    onConfirm = {
+                        showLeaveDialog = false
+                        onLeaveGroup(group)
+                    }
+                )
+            }
+
+            if (showRemoveDialog) {
+                RemoveGroupConfirmDialog(
+                    group = group,
+                    onDismiss = { showRemoveDialog = false },
+                    onConfirm = {
+                        showRemoveDialog = false
+                        onDeleteGroup(group)
+                    }
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun LeaveGroupConfirmDialog(
+    group: ExpenseGroup,
+    currentUserId: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val hasOtherSyncedUsers = group.memberUids.any { it != currentUserId }
+    val isCreator = group.createdBy == currentUserId
+    val message = when {
+        !hasOtherSyncedUsers ->
+            "You are the only synced account in \"${group.name}\". Leaving will remove this group and all its records."
+        isCreator ->
+            "You'll leave \"${group.name}\" and ownership will pass to another synced member. The group will be removed from your list."
+        else ->
+            "You'll be removed from \"${group.name}\" and it will disappear from your Groups list. Other members keep the shared history."
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Leave ${group.name}?") },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = if (!hasOtherSyncedUsers) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier.testTag("confirm_leave_group_button")
+            ) {
+                Text(if (hasOtherSyncedUsers) "Leave Group" else "Leave & Remove")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun RemoveGroupConfirmDialog(
+    group: ExpenseGroup,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Remove ${group.name}?") },
+        text = {
+            Text(
+                text = "This permanently deletes \"${group.name}\", all shared expenses, fund deposits, and settlement history.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_remove_group_button")
+            ) {
+                Text("Remove Group")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable
 private fun GroupExpensesTab(
     group: ExpenseGroup,
     expenses: List<GroupExpense>,
+    fundSummary: GroupFundSummary,
+    contributions: List<com.example.model.GroupFundContribution>,
     memberNames: Map<String, String>,
+    onOpenFundTab: () -> Unit,
+    onOpenAddFund: () -> Unit,
     onEditExpense: (GroupExpense) -> Unit,
     onDeleteExpense: (String) -> Unit,
     onAddExpenseClick: () -> Unit
 ) {
-    if (expenses.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+    val extendedColors = LocalSplitTrailColors.current
+    val currentMonthLedger = remember(fundSummary, contributions, expenses) {
+        fundSummary.ledgerForMonth(YearMonthKey.current(), contributions, expenses)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                onClick = onOpenFundTab,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("group_fund_banner_card")
             ) {
-                Text(
-                    text = "No shared expenses yet",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Text(
-                    text = "Add a cost paid by any member and split it across everyone or just selected participants.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(onClick = onAddExpenseClick) {
-                    Text("Add Group Expense")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AccountBalanceWallet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Group Fund: ${formatCurrency(fundSummary.currentFundBalanceCents, group.currency)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (fundSummary.currentFundBalanceCents < 0L) {
+                                extendedColors.negative
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        Text(
+                            text = if (currentMonthLedger.openingCarryForwardCents != 0L) {
+                                "Incl. ${formatCurrency(currentMonthLedger.openingCarryForwardCents, group.currency)} carry-forward • Tap for monthly ledger"
+                            } else {
+                                "Tap to view carry-forward & member deposits"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenAddFund,
+                        modifier = Modifier.testTag("banner_add_fund_button")
+                    ) {
+                        Text("+ Fund")
+                    }
                 }
             }
         }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+
+        if (expenses.isEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "No shared expenses yet",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Add expenses paid from the Group Fund or directly by any member, and split across everyone or selected people.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = onAddExpenseClick) {
+                            Text("Add Group Expense")
+                        }
+                    }
+                }
+            }
+        } else {
             items(expenses, key = { it.id }) { expense ->
                 GroupExpenseCard(
                     expense = expense,
@@ -630,7 +1027,20 @@ private fun GroupExpenseCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val payerName = memberNames[expense.paidByMemberId] ?: "Member"
+    val memberName = memberNames[expense.paidByMemberId] ?: "Member"
+    val fundPaid = expense.resolvedFundPaidCents()
+    val memberPaid = expense.resolvedMemberPaidCents()
+    val payerSummary = when (expense.paymentSourceEnum()) {
+        ExpensePaymentSource.FUND -> "Paid from Group Fund"
+        ExpensePaymentSource.FUND_PLUS_MEMBER -> {
+            if (memberPaid > 0L) {
+                "Paid: ${formatCurrency(fundPaid, currency)} Fund + ${formatCurrency(memberPaid, currency)} by $memberName"
+            } else {
+                "Paid from Group Fund"
+            }
+        }
+        ExpensePaymentSource.MEMBER -> "Paid by $memberName"
+    }
     val dateLabel = remember(expense.occurredAtMillis) {
         SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(expense.occurredAtMillis))
     }
@@ -666,7 +1076,7 @@ private fun GroupExpenseCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Paid by $payerName • $dateLabel • ${expense.splitTypeEnum().label}",
+                        text = "$payerSummary • $dateLabel • ${expense.splitTypeEnum().label}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -768,27 +1178,99 @@ private fun GroupExpenseCard(
 @Composable
 private fun GroupBalancesTab(
     group: ExpenseGroup,
-    balances: List<MemberBalance>,
-    transfers: List<SuggestedTransfer>,
-    settlements: List<SettlementRecord>,
+    detail: GroupDetailUiModel,
     memberNames: Map<String, String>,
-    onRecordSettlement: (SuggestedTransfer) -> Unit
+    onRecordSettlement: (SuggestedTransfer) -> Unit,
+    onTopUpFund: (FundTopUpSuggestion) -> Unit
 ) {
     val extendedColors = LocalSplitTrailColors.current
+    val balances = detail.balances
+    val transfers = detail.suggestedTransfers
+    val fundTopUps = detail.fundTopUps
+    val fundHeldCredits = detail.fundHeldCredits
+    val settlements = detail.settlements
+    val fundSummary = detail.fundSummary
+    val totalGroupSpendCents = fundSummary.totalFundSpentCents + fundSummary.totalMemberDirectSpentCents
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Group Fund & Spend Summary Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Group Spending & Fund Overview",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Total Group Expenses",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = formatCurrency(totalGroupSpendCents, group.currency),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Paid via Group Fund / Direct",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${formatCurrency(fundSummary.totalFundSpentCents, group.currency)} / ${formatCurrency(fundSummary.totalMemberDirectSpentCents, group.currency)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Group Fund Balance (Carries Forward)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = formatCurrency(fundSummary.currentFundBalanceCents, group.currency),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (fundSummary.currentFundBalanceCents < 0L) extendedColors.negative else extendedColors.positive
+                        )
+                    }
+                }
+            }
+        }
+
         item {
             Text(
-                text = "Who Needs to Pay Whom",
+                text = "Who Needs to Pay More & To Whom",
                 style = MaterialTheme.typography.titleMedium
             )
         }
 
-        if (transfers.isEmpty()) {
+        if (transfers.isEmpty() && fundTopUps.isEmpty()) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -813,6 +1295,43 @@ private fun GroupBalancesTab(
                 }
             }
         } else {
+            items(fundTopUps, key = { "topup_${it.member.id}" }) { topUp ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("fund_topup_card_${topUp.member.id}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${topUp.member.name} pays to Group Fund",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = formatCurrency(topUp.amountCents, group.currency),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = extendedColors.negative,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { onTopUpFund(topUp) },
+                            modifier = Modifier.testTag("topup_fund_button_${topUp.member.id}")
+                        ) {
+                            Text("Add to Fund")
+                        }
+                    }
+                }
+            }
+
             items(transfers, key = { "${it.fromMember.id}_${it.toMember.id}" }) { transfer ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -851,10 +1370,38 @@ private fun GroupBalancesTab(
             }
         }
 
+        if (fundHeldCredits.isNotEmpty() && fundSummary.currentFundBalanceCents > 0L) {
+            item {
+                val creditDetails = fundHeldCredits.joinToString(" • ") {
+                    "${it.member.name}: ${formatCurrency(it.creditCents, group.currency)}"
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Held in Group Fund (${formatCurrency(fundSummary.currentFundBalanceCents, group.currency)} carried forward)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "Unspent fund equity belonging to: $creditDetails",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
         item {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Member Net Standings",
+                text = "Who Paid How Much & Net Standing",
                 style = MaterialTheme.typography.titleMedium
             )
         }
@@ -867,7 +1414,7 @@ private fun GroupBalancesTab(
             }
             val statusText = when {
                 bal.netCents > 0L -> "Gets back ${formatCurrency(bal.netCents, group.currency)}"
-                bal.netCents < 0L -> "Owes ${formatCurrency(-bal.netCents, group.currency)}"
+                bal.netCents < 0L -> "Needs to pay ${formatCurrency(-bal.netCents, group.currency)}"
                 else -> "Settled"
             }
 
@@ -881,17 +1428,26 @@ private fun GroupBalancesTab(
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = bal.member.name,
                             style = MaterialTheme.typography.titleSmall
                         )
                         Text(
-                            text = "Paid ${formatCurrency(bal.paidCents, group.currency)} • Share ${formatCurrency(bal.owedShareCents, group.currency)}",
+                            text = "Paid ${formatCurrency(bal.paidCents, group.currency)} (Fund: ${formatCurrency(bal.fundContributedCents, group.currency)} • Direct: ${formatCurrency(bal.directPaidCents, group.currency)})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Share: ${formatCurrency(bal.owedShareCents, group.currency)}" +
+                                if (bal.settlementsSentCents > 0L || bal.settlementsReceivedCents > 0L) {
+                                    " • Settled: +${formatCurrency(bal.settlementsSentCents, group.currency)} / -${formatCurrency(bal.settlementsReceivedCents, group.currency)}"
+                                } else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.titleSmall,
@@ -1023,8 +1579,13 @@ private fun GroupMapTab(
                             text = active.title,
                             style = MaterialTheme.typography.titleMedium
                         )
+                        val pinPayerLabel = when (active.paymentSourceEnum()) {
+                            ExpensePaymentSource.FUND -> "Paid from Group Fund"
+                            ExpensePaymentSource.FUND_PLUS_MEMBER -> "Fund + ${memberNames[active.paidByMemberId] ?: "Member"}"
+                            ExpensePaymentSource.MEMBER -> "Paid by ${memberNames[active.paidByMemberId] ?: "Member"}"
+                        }
                         Text(
-                            text = "${active.locationLabel ?: "Pinned Stop"} • Paid by ${memberNames[active.paidByMemberId] ?: "Member"}",
+                            text = "${active.locationLabel ?: "Pinned Stop"} • $pinPayerLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

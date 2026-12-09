@@ -234,7 +234,8 @@ private fun SplitTrailShell(
                 }
             },
             floatingActionButton = {
-                if (currentTabIndex != 2) {
+                val showFab = currentTabIndex == 0 || (currentTabIndex == 1 && selectedGroupId != null)
+                if (showFab) {
                     ExtendedFloatingActionButton(
                         onClick = {
                             editingPersonalExpense = null
@@ -309,6 +310,7 @@ private fun SplitTrailShell(
                         )
 
                         1 -> GroupsRouteScreen(
+                            currentUserId = currentUserId,
                             groupsState = groupsState,
                             selectedGroupId = selectedGroupId,
                             selectedGroupDetailState = selectedGroupDetailState,
@@ -321,6 +323,8 @@ private fun SplitTrailShell(
                             onJoinGroup = { code, name ->
                                 viewModel.joinGroupByInviteCode(code, name)
                             },
+                            onLeaveGroup = viewModel::leaveGroup,
+                            onDeleteGroup = viewModel::deleteGroup,
                             onAddMember = { grp, name -> viewModel.addLocalMember(grp, name) },
                             onEditGroupExpense = { grp, expense ->
                                 editingGroupExpense = expense
@@ -329,6 +333,13 @@ private fun SplitTrailShell(
                                 showAddSheet = true
                             },
                             onDeleteGroupExpense = viewModel::deleteGroupExpense,
+                            onAddFundContribution = { grp, memberId, amountCents, contributedAtMillis, note, onDone ->
+                                viewModel.addFundContribution(grp, memberId, amountCents, contributedAtMillis, note, onDone)
+                            },
+                            onUpdateFundContribution = { grp, contribId, memberId, amountCents, contributedAtMillis, note, onDone ->
+                                viewModel.updateFundContribution(grp, contribId, memberId, amountCents, contributedAtMillis, note, onDone)
+                            },
+                            onDeleteFundContribution = viewModel::deleteFundContribution,
                             onRecordSettlement = { group, transfer ->
                                 viewModel.recordSettlement(group, transfer)
                             },
@@ -368,6 +379,7 @@ private fun SplitTrailShell(
         AddExpenseBottomSheet(
             groups = groups,
             initialGroupId = addSheetInitialGroupId,
+            selectedGroupDetail = (selectedGroupDetailState as? UiState.Success)?.data,
             editingPersonalExpense = personalToEdit,
             editingGroupExpense = groupToEdit,
             defaultCurrency = resolvedCurrency,
@@ -411,7 +423,7 @@ private fun SplitTrailShell(
                     )
                 }
             },
-            onSaveGroup = { group, title, merchant, amountCents, category, paidBy, scopeType, splitType, participants, splits, lat, lon, label, receiptSummary, occurredAtMillis ->
+            onSaveGroup = { group, title, merchant, amountCents, category, paidBy, paymentSource, fundPaidCents, scopeType, splitType, participants, splits, lat, lon, label, receiptSummary, occurredAtMillis ->
                 if (groupToEdit != null) {
                     viewModel.updateGroupExpense(
                         group = group,
@@ -421,6 +433,8 @@ private fun SplitTrailShell(
                         amountCents = amountCents,
                         category = category,
                         paidByMemberId = paidBy,
+                        paymentSource = paymentSource,
+                        fundPaidCents = fundPaidCents,
                         splitScope = scopeType,
                         splitType = splitType,
                         participantIds = participants,
@@ -444,6 +458,8 @@ private fun SplitTrailShell(
                         amountCents = amountCents,
                         category = category,
                         paidByMemberId = paidBy,
+                        paymentSource = paymentSource,
+                        fundPaidCents = fundPaidCents,
                         splitScope = scopeType,
                         splitType = splitType,
                         participantIds = participants,

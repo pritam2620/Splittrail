@@ -4,7 +4,9 @@ import android.content.Context
 import com.example.R
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseGroup
+import com.example.model.ExpensePaymentSource
 import com.example.model.GroupExpense
+import com.example.model.GroupFundContribution
 import com.example.model.GroupMember
 import com.example.model.PersonalExpense
 import com.example.model.SettlementRecord
@@ -350,6 +352,25 @@ class ExpenseRepository(
         )
     }
 
+    fun observeGroupFundContributions(groupId: String, uid: String): Flow<List<GroupFundContribution>> = flow {
+        val path = "groups/$groupId/fund_contributions"
+        emitAll(
+            db.collection("groups").document(groupId)
+                .collection("fund_contributions")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        mapGroupFundContribution(doc)
+                    }.sortedByDescending { it.contributedAtMillis }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
     suspend fun createGroup(
         name: String,
         currency: String,
@@ -509,10 +530,194 @@ class ExpenseRepository(
         }
     }
 
+    suspend fun leaveGroup(group: ExpenseGroup): Result<Boolean> {
+        val path = "groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            val remainingUids = group.memberUids.filter { it != uid }
+            if (remainingUids.isEmpty()) {
+                require(group.createdBy == uid) {
+                    "Only the group owner can remove the last member."
+                }
+                val deleted = deleteGroup(group)
+                return deleted.map { true }
+            }
+
+            val groupRef = db.collection("groups").document(group.id)
+            val expensesSnap = groupRef.collection("expenses")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val settlementsSnap = groupRef.collection("settlements")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val contributionsSnap = groupRef.collection("fund_contributions")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+
+            val referencedMemberIds = buildSet {
+                expensesSnap.documents.forEach { doc ->
+                    mapGroupExpense(doc)?.let { exp ->
+                        add(exp.paidByMemberId)
+                        addAll(exp.participantIds)
+                        addAll(exp.splits.keys)
+                    }
+                }
+                settlementsSnap.documents.forEach { doc ->
+                    mapSettlementRecord(doc)?.let { rec ->
+                        add(rec.fromMemberId)
+                        add(rec.toMemberId)
+                    }
+                }
+                contributionsSnap.documents.forEach { doc ->
+                    mapGroupFundContribution(doc)?.let { c ->
+                        add(c.memberId)
+                    }
+                }
+            }
+
+            val mappedMembers = group.members.mapNotNull { member ->
+                val isCurrentUser = member.linkedUid == uid || member.id == uid
+                when {
+                    !isCurrentUser -> member
+                    member.id in referencedMemberIds -> member.copy(linkedUid = "")
+                    else -> null
+                }
+            }
+            val finalMembers = mappedMembers.ifEmpty {
+                group.members.map { member ->
+                    if (member.linkedUid == uid || member.id == uid) member.copy(linkedUid = "")
+                    else member
+                }
+            }
+
+            val groupUpdates = mutableMapOf<String, Any>(
+                "memberUids" to remainingUids,
+                "members" to finalMembers.map {
+                    mapOf("id" to it.id, "name" to it.name, "linkedUid" to it.linkedUid)
+                },
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (group.createdBy == uid) {
+                groupUpdates["createdBy"] = remainingUids.first()
+            }
+
+            // Update parent group first so user's active group stream stops listening cleanly
+            groupRef.update(groupUpdates).await()
+
+            val subUpdates = buildList {
+                expensesSnap.documents.forEach { doc ->
+                    val currentUids = (doc.get("memberUids") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        .orEmpty()
+                    val nextUids = currentUids.filter { it != uid }.ifEmpty { remainingUids }
+                    add(
+                        doc.reference to mapOf<String, Any>(
+                            "memberUids" to nextUids,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                contributionsSnap.documents.forEach { doc ->
+                    val currentUids = (doc.get("memberUids") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        .orEmpty()
+                    val nextUids = currentUids.filter { it != uid }.ifEmpty { remainingUids }
+                    add(
+                        doc.reference to mapOf<String, Any>(
+                            "memberUids" to nextUids,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                settlementsSnap.documents.forEach { doc ->
+                    val currentUids = (doc.get("memberUids") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        .orEmpty()
+                    val nextUids = currentUids.filter { it != uid }.ifEmpty { remainingUids }
+                    add(doc.reference to mapOf<String, Any>("memberUids" to nextUids))
+                }
+            }
+
+            subUpdates.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (ref, updateMap) -> batch.update(ref, updateMap) }
+                batch.commit().await()
+            }
+
+            Result.success(false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGroup(group: ExpenseGroup): Result<Unit> {
+        val path = "groups/${group.id}"
+        return try {
+            val uid = requireUserId()
+            val groupRef = db.collection("groups").document(group.id)
+
+            val expensesSnap = groupRef.collection("expenses")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val settlementsSnap = groupRef.collection("settlements")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val contributionsSnap = groupRef.collection("fund_contributions")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+
+            val refsToDelete = buildList {
+                expensesSnap.documents.forEach { add(it.reference) }
+                settlementsSnap.documents.forEach { add(it.reference) }
+                contributionsSnap.documents.forEach { add(it.reference) }
+            }
+
+            refsToDelete.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+
+            if (group.inviteCode.isNotBlank()) {
+                val inviteRef = db.collection("group_invites").document(group.inviteCode)
+                val inviteSnap = try {
+                    inviteRef.get().await()
+                } catch (_: Exception) {
+                    null
+                }
+                if (inviteSnap != null && inviteSnap.exists()) {
+                    try {
+                        inviteRef.delete().await()
+                    } catch (_: Exception) {
+                        // Safe if invite was already removed
+                    }
+                }
+            }
+
+            groupRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun syncMemberUidsToGroupItems(
         group: ExpenseGroup,
         expenses: List<GroupExpense>,
-        settlements: List<SettlementRecord>
+        settlements: List<SettlementRecord>,
+        contributions: List<GroupFundContribution> = emptyList()
     ) {
         val targetUids = group.memberUids
         if (targetUids.isEmpty()) return
@@ -543,6 +748,20 @@ class ExpenseRepository(
                     hasChanges = true
                 }
             }
+            contributions.forEach { contribution ->
+                if (!contribution.memberUids.toSet().containsAll(uidSet)) {
+                    val ref = db.collection("groups").document(group.id)
+                        .collection("fund_contributions").document(contribution.id)
+                    batch.update(
+                        ref,
+                        mapOf(
+                            "memberUids" to targetUids,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    hasChanges = true
+                }
+            }
             if (hasChanges) {
                 batch.commit().await()
             }
@@ -560,6 +779,8 @@ class ExpenseRepository(
         amountCents: Long,
         category: ExpenseCategory,
         paidByMemberId: String,
+        paymentSource: ExpensePaymentSource = ExpensePaymentSource.MEMBER,
+        fundPaidCents: Long? = null,
         splitScope: SplitScope,
         splitType: SplitType,
         participantIds: List<String>,
@@ -578,6 +799,12 @@ class ExpenseRepository(
             require(amountCents > 0L) { "Amount must be positive." }
             require(participantIds.isNotEmpty()) { "Select at least one participant." }
             require(splits.values.sum() == amountCents) { "Splits must equal total amount." }
+
+            val resolvedFundPaid = when (paymentSource) {
+                ExpensePaymentSource.MEMBER -> 0L
+                ExpensePaymentSource.FUND -> amountCents
+                ExpensePaymentSource.FUND_PLUS_MEMBER -> (fundPaidCents ?: 0L).coerceIn(0L, amountCents)
+            }
 
             val docRef = db.collection("groups").document(group.id)
                 .collection("expenses").document()
@@ -598,6 +825,8 @@ class ExpenseRepository(
                 "amountCents" to amountCents,
                 "category" to category.name,
                 "paidByMemberId" to paidByMemberId,
+                "paymentSource" to paymentSource.name,
+                "fundPaidCents" to resolvedFundPaid,
                 "splitScope" to splitScope.name,
                 "splitType" to splitType.name,
                 "participantIds" to participantIds,
@@ -629,6 +858,8 @@ class ExpenseRepository(
         amountCents: Long,
         category: ExpenseCategory,
         paidByMemberId: String,
+        paymentSource: ExpensePaymentSource = ExpensePaymentSource.MEMBER,
+        fundPaidCents: Long? = null,
         splitScope: SplitScope,
         splitType: SplitType,
         participantIds: List<String>,
@@ -649,6 +880,12 @@ class ExpenseRepository(
             require(participantIds.isNotEmpty()) { "Select at least one participant." }
             require(splits.values.sum() == amountCents) { "Splits must equal total amount." }
 
+            val resolvedFundPaid = when (paymentSource) {
+                ExpensePaymentSource.MEMBER -> 0L
+                ExpensePaymentSource.FUND -> amountCents
+                ExpensePaymentSource.FUND_PLUS_MEMBER -> (fundPaidCents ?: 0L).coerceIn(0L, amountCents)
+            }
+
             val memberUids = if (group.memberUids.contains(uid)) {
                 group.memberUids
             } else {
@@ -664,6 +901,8 @@ class ExpenseRepository(
                 "amountCents" to amountCents,
                 "category" to category.name,
                 "paidByMemberId" to paidByMemberId,
+                "paymentSource" to paymentSource.name,
+                "fundPaidCents" to resolvedFundPaid,
                 "splitScope" to splitScope.name,
                 "splitType" to splitType.name,
                 "participantIds" to participantIds,
@@ -696,6 +935,113 @@ class ExpenseRepository(
             db.collection("groups").document(groupId)
                 .collection("expenses").document(expenseId)
                 .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addGroupFundContribution(
+        group: ExpenseGroup,
+        memberId: String,
+        amountCents: Long,
+        contributedAtMillis: Long,
+        note: String?
+    ): Result<Unit> {
+        var path = "groups/${group.id}/fund_contributions"
+        return try {
+            val uid = requireUserId()
+            require(memberId.isNotBlank()) { "Select who paid into the fund." }
+            require(amountCents > 0L) { "Fund amount must be greater than zero." }
+
+            val docRef = db.collection("groups").document(group.id)
+                .collection("fund_contributions").document()
+            path = docRef.path
+
+            val memberUids = if (group.memberUids.contains(uid)) {
+                group.memberUids
+            } else {
+                group.memberUids + uid
+            }
+
+            val payload = mapOf(
+                "groupId" to group.id,
+                "memberUids" to memberUids,
+                "createdBy" to uid,
+                "memberId" to memberId,
+                "amountCents" to amountCents,
+                "note" to note?.trim()?.take(120)?.takeIf { it.isNotEmpty() },
+                "contributedAtMillis" to contributedAtMillis.coerceAtLeast(1L),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGroupFundContribution(
+        group: ExpenseGroup,
+        contributionId: String,
+        memberId: String,
+        amountCents: Long,
+        contributedAtMillis: Long,
+        note: String?
+    ): Result<Unit> {
+        val path = "groups/${group.id}/fund_contributions/$contributionId"
+        return try {
+            val uid = requireUserId()
+            require(contributionId.isNotBlank()) { "Contribution ID required." }
+            require(memberId.isNotBlank()) { "Select who paid into the fund." }
+            require(amountCents > 0L) { "Fund amount must be greater than zero." }
+
+            val memberUids = if (group.memberUids.contains(uid)) {
+                group.memberUids
+            } else {
+                group.memberUids + uid
+            }
+            val cleanNote = note?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+
+            val updates = mapOf<String, Any>(
+                "memberUids" to memberUids,
+                "memberId" to memberId,
+                "amountCents" to amountCents,
+                "note" to (cleanNote ?: FieldValue.delete()),
+                "contributedAtMillis" to contributedAtMillis.coerceAtLeast(1L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            db.collection("groups").document(group.id)
+                .collection("fund_contributions").document(contributionId)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteGroupFundContribution(groupId: String, contributionId: String): Result<Unit> {
+        val path = "groups/$groupId/fund_contributions/$contributionId"
+        return try {
+            requireUserId()
+            require(contributionId.isNotBlank()) { "Contribution ID required." }
+            db.collection("groups").document(groupId)
+                .collection("fund_contributions").document(contributionId)
+                .delete()
+                .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -797,7 +1143,11 @@ class ExpenseRepository(
                 name = map["name"] as? String ?: "",
                 linkedUid = map["linkedUid"] as? String ?: ""
             )
-        }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
+        }
+            .filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
+            .groupBy { it.id }
+            .values
+            .map { entries -> entries.firstOrNull { it.linkedUid.isNotBlank() } ?: entries.first() }
 
         val memberUids = (data["memberUids"] as? List<*>)
             ?.mapNotNull { it as? String }
@@ -834,6 +1184,15 @@ class ExpenseRepository(
             ?.mapNotNull { it as? String }
             ?: emptyList()
 
+        val rawPaymentSource = data["paymentSource"] as? String
+        val rawPaidBy = data["paidByMemberId"] as? String ?: ""
+        val resolvedPaymentSource = rawPaymentSource
+            ?: if (rawPaidBy == com.example.model.GROUP_FUND_PAYER_ID) {
+                ExpensePaymentSource.FUND.name
+            } else {
+                ExpensePaymentSource.MEMBER.name
+            }
+
         return GroupExpense(
             id = doc.id,
             groupId = data["groupId"] as? String ?: "",
@@ -843,7 +1202,9 @@ class ExpenseRepository(
             merchant = data["merchant"] as? String ?: "",
             amountCents = (data["amountCents"] as? Number)?.toLong() ?: 0L,
             category = data["category"] as? String ?: ExpenseCategory.OTHER.name,
-            paidByMemberId = data["paidByMemberId"] as? String ?: "",
+            paidByMemberId = rawPaidBy,
+            paymentSource = resolvedPaymentSource,
+            fundPaidCents = (data["fundPaidCents"] as? Number)?.toLong(),
             splitScope = data["splitScope"] as? String ?: SplitScope.ALL.name,
             splitType = data["splitType"] as? String ?: SplitType.EQUAL.name,
             participantIds = participantIds,
@@ -853,6 +1214,27 @@ class ExpenseRepository(
             locationLabel = data["locationLabel"] as? String,
             receiptSummary = data["receiptSummary"] as? String,
             occurredAtMillis = (data["occurredAtMillis"] as? Number)?.toLong()
+                ?: System.currentTimeMillis(),
+            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        )
+    }
+
+    private fun mapGroupFundContribution(doc: DocumentSnapshot): GroupFundContribution? {
+        val data = doc.data ?: return null
+        val memberUids = (data["memberUids"] as? List<*>)
+            ?.mapNotNull { it as? String }
+            ?: emptyList()
+
+        return GroupFundContribution(
+            id = doc.id,
+            groupId = data["groupId"] as? String ?: "",
+            memberUids = memberUids,
+            createdBy = data["createdBy"] as? String ?: "",
+            memberId = data["memberId"] as? String ?: "",
+            amountCents = (data["amountCents"] as? Number)?.toLong() ?: 0L,
+            note = data["note"] as? String,
+            contributedAtMillis = (data["contributedAtMillis"] as? Number)?.toLong()
                 ?: System.currentTimeMillis(),
             createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
             updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
