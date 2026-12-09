@@ -47,12 +47,15 @@ object AuthManager {
             "string",
             context.packageName
         )
-        if (resId == 0) return null
-        return try {
-            context.getString(resId).takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
-            null
+        if (resId != 0) {
+            val fromRes = try {
+                context.getString(resId).trim().takeIf { it.isNotBlank() }
+            } catch (_: Exception) {
+                null
+            }
+            if (fromRes != null) return fromRes
         }
+        return FirebaseConfigStore.getSavedWebClientId(context)
     }
 
     fun attemptAutoSignIn(

@@ -70,8 +70,7 @@ jobs:
             elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
               printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n' | base64 -d > app/google-services.json
             else
-              echo "::error::app/google-services.json is missing from the repository. Move google-services.json into app/ or add a GOOGLE_SERVICES_JSON secret in GitHub Settings -> Secrets and variables -> Actions."
-              exit 1
+              echo "::warning::app/google-services.json not found in repo or secrets. The APK will still build and prompt for Firebase setup in-app on first launch."
             fi
           fi
 

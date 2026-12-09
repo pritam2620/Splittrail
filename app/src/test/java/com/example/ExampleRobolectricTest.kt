@@ -26,4 +26,45 @@ class ExampleRobolectricTest {
     val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
     assertNotNull(controller.get())
   }
+
+  @Test
+  fun `parseGoogleServicesJson extracts project config and web client id`() {
+    val sampleJson = """
+      {
+        "project_info": {
+          "project_number": "123456",
+          "project_id": "sample-project",
+          "storage_bucket": "sample-project.appspot.com"
+        },
+        "client": [
+          {
+            "client_info": {
+              "mobilesdk_app_id": "1:123456:android:abcdef",
+              "android_client_info": {
+                "package_name": "com.aistudio.splittrail.kmpvxq"
+              }
+            },
+            "oauth_client": [
+              {
+                "client_id": "123456-web.apps.googleusercontent.com",
+                "client_type": 3
+              }
+            ],
+            "api_key": [
+              {
+                "current_key": "test-api-key-value"
+              }
+            ]
+          }
+        ]
+      }
+    """.trimIndent()
+    val parsed = com.example.data.FirebaseConfigStore
+      .parseGoogleServicesJson(sampleJson, "com.aistudio.splittrail.kmpvxq")
+      .getOrThrow()
+    assertEquals("sample-project", parsed.projectId)
+    assertEquals("1:123456:android:abcdef", parsed.applicationId)
+    assertEquals("test-api-key-value", parsed.apiKey)
+    assertEquals("123456-web.apps.googleusercontent.com", parsed.webClientId)
+  }
 }
