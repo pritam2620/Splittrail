@@ -81,7 +81,8 @@ object AuthManager {
             .build()
         scope.launch {
             try {
-                val cred = credentialManager.getCredential(context, request).credential
+                val activityContext = context as? Activity ?: context
+                val cred = credentialManager.getCredential(activityContext, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     Firebase.auth.signInWithCredential(
@@ -93,7 +94,7 @@ object AuthManager {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 onUnauthenticated()
             }
         }

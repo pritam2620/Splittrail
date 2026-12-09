@@ -67,7 +67,13 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.theme.SplitTrailTheme
 import com.example.viewmodel.MainViewModel
 import com.example.viewmodel.UiState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Surface
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
@@ -91,6 +97,46 @@ private data class NavDestination(
 
 @Composable
 fun AppNavigation() {
+    val context = LocalContext.current
+    val isFirebaseReady = remember(context) {
+        try {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            FirebaseApp.getApps(context).isNotEmpty()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    if (!isFirebaseReady) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Firebase Configuration Missing",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "This APK was built without app/google-services.json. Include app/google-services.json in the repository and rebuild the APK.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        return
+    }
+
     val auth = remember { Firebase.auth }
     val currentUser by AuthManager.authStateFlow(auth).collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
